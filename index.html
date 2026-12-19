@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Wave Plus reader</title>
+<meta name="claude:search" content="A decoder for Airthings Wave Plus air quality monitors. Paste the raw Bluetooth value copied from nRF Connect and it shows radon short and long-term averages, CO2, VOCs, temperature, humidity and pressure, with a running log of readings. Looks like a steel control-room readout panel with one big radon number. Also called an Airthings BLE decoder or radon monitor reader.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@600;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#d5dbe0,#16191c);--panel:light-dark(#fff,#20252a);--ink:light-dark(#0b0d0f,#eef1f3);--mute:light-dark(#4a535b,#9aa5ae);--line:light-dark(#b9c2c9,#333b42);--red:#e8251a;--ok:light-dark(#1d6b3a,#5fcf8a);--warn:light-dark(#8a5a00,#f0b544)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+h1,h2,.big{font-family:"Inter Tight",Inter,sans-serif;font-weight:700;line-height:1.05;margin:0}
+main{max-width:1240px;margin:0 auto;padding:20px 16px 48px}
+button{font:600 16px Inter,sans-serif;min-height:44px;padding:0 18px;border-radius:8px;border:1px solid var(--ink);background:var(--ink);color:var(--bg);cursor:pointer}
+button.alt{background:transparent;color:var(--ink)}
+button:focus-visible,textarea:focus-visible{outline:3px solid var(--red);outline-offset:2px}
+.scroll{overflow-x:auto}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<main>
+
+<style>
+header{display:flex;flex-wrap:wrap;align-items:end;justify-content:space-between;gap:8px 16px;margin-bottom:16px}
+header h1{font-size:clamp(32px,7vw,48px)}
+header p{margin:0;color:var(--mute)}
+.board{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,3fr);gap:12px}
+@media(max-width:760px){.board{grid-template-columns:minmax(0,1fr)}}
+.hero{background:#0b0d0f;color:#eef1f3;border-radius:14px;padding:22px;display:flex;flex-direction:column;justify-content:space-between;min-height:300px}
+.hero .lab{font-weight:600;color:#9aa5ae}
+.hero .big{font-size:clamp(84px,22vw,148px);letter-spacing:-.03em}
+.hero .big small{font-size:22px;font-weight:600;letter-spacing:0;margin-left:6px;color:#9aa5ae}
+.hero .st{font-weight:600;font-size:17px}
+.hero .lta{display:flex;justify-content:space-between;gap:12px;border-top:1px solid #333b42;padding-top:12px;margin-top:14px;color:#c5cdd3}
+.hero .lta b{font-family:"Inter Tight";font-size:26px;color:#fff}
+.strips{display:grid;gap:8px}
+.strip{background:var(--panel);border-radius:10px;padding:12px 16px;display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:4px 12px}
+.strip .n{font-family:"Inter Tight";font-weight:700;font-size:30px;line-height:1}
+.strip .n small{font-size:15px;color:var(--mute);margin-left:4px}
+.strip .k{font-weight:600}
+.strip .s{grid-column:1/-1;font-size:14px;color:var(--mute)}
+.ok{color:var(--ok)}.warn{color:var(--warn)}.bad{color:var(--red)}
+.hero .ok{color:#5fcf8a}.hero .warn{color:#f0b544}.hero .bad{color:#ff5a4f}
+.bar{grid-column:1/-1;height:6px;border-radius:3px;background:var(--line);overflow:hidden}
+.bar i{display:block;height:100%;background:currentColor}
+</style>
+<header>
+  <h1>Wave Plus reader</h1>
+  <p id="when">Waiting for a reading</p>
+</header>
+<section class="board" aria-live="polite">
+  <div class="hero">
+    <div>
+      <div class="lab">Radon, short-term average (about 24 h)</div>
+      <div class="big"><span id="sta">–</span><small>Bq/m³</small></div>
+      <div class="st" id="staS"></div>
+    </div>
+    <div class="lta"><span>Long-term average</span><span><b id="lta">–</b> Bq/m³</span></div>
+  </div>
+  <div class="strips" id="strips"></div>
+</section>
+
+<style>
+.input{margin-top:24px;background:var(--panel);border-radius:14px;padding:20px;display:grid;grid-template-columns:minmax(0,3fr) minmax(0,2fr);gap:20px}
+@media(max-width:760px){.input{grid-template-columns:minmax(0,1fr)}}
+.input h2{font-size:24px;margin-bottom:8px}
+textarea{width:100%;min-height:96px;font:16px/1.4 ui-monospace,Menlo,Consolas,monospace;padding:12px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--ink);resize:vertical}
+.row{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+#msg{min-height:1.5em;margin:8px 0 0;font-weight:500}
+ol{margin:0;padding-left:1.2em;color:var(--mute)}
+ol li{margin-bottom:6px}
+ol code{color:var(--ink);font-size:14px}
+#live{display:none;margin-top:14px;padding-top:14px;border-top:1px solid var(--line)}
+</style>
+<section class="input">
+  <div>
+    <h2>Paste a reading</h2>
+    <label for="hex" style="display:block;color:var(--mute);margin-bottom:6px">The value from nRF Connect, as copied</label>
+    <textarea id="hex" spellcheck="false" autocomplete="off" placeholder="(0x) 01-55-05-09-8D-00-0F-00-82-09-…"></textarea>
+    <p id="msg"></p>
+    <div class="row">
+      <button id="save">Add to log</button>
+      <button id="clear" class="alt">Clear</button>
+    </div>
+    <div id="live">
+      <h2>Read live over Bluetooth</h2>
+      <p style="color:var(--mute);margin:0 0 8px">Chrome on Android can connect straight to the monitor from this page.</p>
+      <div class="row">
+        <button id="bt">Connect and read</button>
+        <button id="btAll" class="alt">Show all devices</button>
+      </div>
+    </div>
+  </div>
+  <div>
+    <h2>Getting the value</h2>
+    <ol>
+      <li>Open nRF Connect, scan, wave at the monitor, and connect to the Airthings monitor.</li>
+      <li>Open the service starting <code>b42e1c08</code>.</li>
+      <li>Tap the down-arrow on <code>b42e2a68</code>.</li>
+      <li>Long-press the Value line to copy it, then paste above.</li>
+    </ol>
+    <p style="color:var(--mute);font-size:14px;margin:10px 0 0">Radon averages refresh about hourly; CO₂ and VOCs about every 5 minutes.</p>
+  </div>
+</section>
+
+<style>
+.log{margin-top:24px}
+.log header{margin-bottom:8px}
+.log h2{font-size:24px}
+table{width:100%;border-collapse:collapse;background:var(--panel);border-radius:10px;overflow:hidden;font-variant-numeric:tabular-nums}
+th,td{padding:10px 12px;text-align:right;border-bottom:1px solid var(--line);white-space:nowrap}
+th:first-child,td:first-child{text-align:left}
+th{font-weight:600;color:var(--mute);font-size:14px}
+td button{min-height:32px;padding:0 10px;font-size:14px}
+.empty{color:var(--mute);padding:16px;background:var(--panel);border-radius:10px}
+footer{margin-top:20px;color:var(--mute);font-size:14px}
+</style>
+<section class="log">
+  <header>
+    <h2>Reading log</h2>
+    <div class="row" style="margin:0"><button id="csv" class="alt">Copy as CSV</button></div>
+  </header>
+  <div class="scroll" id="logWrap"></div>
+  <p style="color:var(--mute);font-size:14px;margin:8px 0 0">The log is kept in this browser on this phone only. Use Copy as CSV to keep it somewhere safe.</p>
+</section>
+
+<footer>Radon is compared with the Health Canada guideline of 200 Bq/m³. CO₂, VOC and humidity bands are rough comfort guides. A Wave Plus is a screening monitor, not a C-NRPP long-term test device.</footer>
+</main>
+
+<script>
+{
+const SVC='b42e1c08-ade7-11e4-89d3-123b93f75cba',CHR='b42e2a68-ade7-11e4-89d3-123b93f75cba',KEY='waveplus-log-v1';
+const $=id=>document.getElementById(id);
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+let log=[],cur=null;
+try{log=JSON.parse(localStorage.getItem(KEY)||'null')||[]}catch(e){log=[]}
+const store=()=>{try{localStorage.setItem(KEY,JSON.stringify(log))}catch(e){}};
+
+function parse(text){
+  const run=text.match(/[0-9A-Fa-f]{2}(?:[-\s:,]+[0-9A-Fa-f]{2}){19,}/);
+  let hex=run?run[0].replace(/[^0-9A-Fa-f]/g,''):(text.match(/[0-9A-Fa-f]{40,}/)||[''])[0];
+  if(hex.length<40)throw new Error('Need 20 bytes. Copy the whole Value line from nRF Connect.');
+  const b=new Uint8Array(20);for(let i=0;i<20;i++)b[i]=parseInt(hex.substr(i*2,2),16);
+  return b;
+}
+function decode(b){
+  const d=new DataView(b.buffer,b.byteOffset,20),u=i=>d.getUint16(i,true);
+  if(d.getUint8(0)!==1)throw new Error('This doesn\u2019t look like Wave Plus data (format version '+d.getUint8(0)+').');
+  const rn=v=>v>16383?null:v,nn=v=>v===65535?null:v;
+  return{hum:d.getUint8(1)/2,sta:rn(u(4)),lta:rn(u(6)),temp:u(8)/100,pres:u(10)/50,co2:nn(u(12)),voc:nn(u(14))};
+}
+const hexOf=b=>Array.from(b,x=>x.toString(16).padStart(2,'0').toUpperCase()).join('-');
+const radonS=v=>v==null?['','Not enough data yet']:v>=200?['bad','Above the 200 Bq/m³ guideline']:v>=100?['warn','Below guideline, worth watching']:['ok','Well below the 200 Bq/m³ guideline'];
+const BANDS=[
+  {k:'co2',name:'CO₂',unit:'ppm',max:2000,f:v=>v<800?['ok','Good ventilation']:v<=1000?['warn','A little stuffy, air the room']:['bad','High, ventilate']},
+  {k:'voc',name:'VOCs',unit:'ppb',max:2000,f:v=>v<250?['ok','Low']:v<2000?['warn','Elevated']:['bad','High']},
+  {k:'hum',name:'Humidity',unit:'%',max:100,f:v=>v<30?['warn','Dry']:v<=60?['ok','Comfortable']:['warn','Humid']},
+  {k:'temp',name:'Temperature',unit:'°C',max:40,f:()=>['','']},
+  {k:'pres',name:'Pressure',unit:'hPa',max:0,f:()=>['','']}
+];
+const fmt=(k,v)=>v==null?'–':k==='temp'||k==='pres'?v.toFixed(1):k==='hum'?v.toFixed(1).replace(/\.0$/,''):String(v);
+const tstr=t=>new Date(t).toLocaleString([], {month:'short',day:'numeric',hour:'numeric',minute:'2-digit'});
+
+function show(r,t,src){
+  cur={r,t};
+  $('when').textContent=(src||'Reading')+' \u00b7 '+tstr(t);
+  $('sta').textContent=r.sta==null?'–':r.sta;
+  const [c,s]=radonS(r.sta);$('staS').className='st '+c;$('staS').textContent=s;
+  $('lta').textContent=r.lta==null?'–':r.lta;
+  $('strips').innerHTML=BANDS.map(b=>{const v=r[b.k],[c,s]=v==null?['','No data']:b.f(v);
+    const w=b.max&&v!=null?Math.min(100,v/b.max*100):0;
+    return `<div class="strip"><span class="k">${b.name}</span><span class="n ${c}">${esc(fmt(b.k,v))}<small>${b.unit}</small></span>${b.max?`<span class="bar ${c||''}"><i style="width:${w}%"></i></span>`:''}${s?`<span class="s ${c}">${esc(s)}</span>`:''}</div>`}).join('');
+}
+function renderLog(){
+  if(!log.length){$('logWrap').innerHTML='<div class="empty">No readings saved yet.</div>';return}
+  const rows=log.slice().sort((a,b)=>b.t-a.t).map(e=>{let r;try{r=decode(parse(e.hex))}catch(x){return ''}
+    return `<tr><td>${esc(tstr(e.t))}</td><td>${esc(fmt('sta',r.sta))}</td><td>${esc(fmt('lta',r.lta))}</td><td>${esc(fmt('co2',r.co2))}</td><td>${esc(fmt('voc',r.voc))}</td><td>${esc(fmt('temp',r.temp))}</td><td>${esc(fmt('hum',r.hum))}</td><td><button class="alt" data-del="${e.t}" aria-label="Delete reading">✕</button></td></tr>`}).join('');
+  $('logWrap').innerHTML=`<table><thead><tr><th>Time</th><th>Radon 24 h</th><th>Radon long</th><th>CO₂</th><th>VOC</th><th>°C</th><th>RH %</th><th></th></tr></thead><tbody>${rows}</tbody></table>`;
+}
+function onInput(){
+  const v=$('hex').value.trim();
+  if(!v){$('msg').textContent='';return}
+  try{const b=parse(v);show(decode(b),Date.now(),'Pasted reading');$('msg').className='ok';$('msg').textContent='Decoded. Tap Add to log to keep it.'}
+  catch(e){$('msg').className='bad';$('msg').textContent=e.message}
+}
+$('hex').addEventListener('input',onInput);
+$('clear').addEventListener('click',()=>{$('hex').value='';$('msg').textContent='';$('hex').focus()});
+function addHex(hex,t){log.push({t,hex});if(log.length>500)log=log.slice(-500);store();renderLog()}
+$('save').addEventListener('click',()=>{
+  try{const b=parse($('hex').value);decode(b);addHex(hexOf(b),cur?.t||Date.now());$('hex').value='';$('msg').className='ok';$('msg').textContent='Saved to the log.'}
+  catch(e){$('msg').className='bad';$('msg').textContent=e.message||'Paste a reading first.'}
+});
+$('logWrap').addEventListener('click',e=>{const t=e.target.closest('[data-del]');if(!t)return;log=log.filter(x=>String(x.t)!==t.dataset.del);store();renderLog()});
+$('csv').addEventListener('click',async()=>{
+  const lines=['time,radon_24h_bq_m3,radon_long_bq_m3,co2_ppm,voc_ppb,temp_c,humidity_pct,pressure_hpa'];
+  log.slice().sort((a,b)=>a.t-b.t).forEach(e=>{try{const r=decode(parse(e.hex));lines.push([new Date(e.t).toLocaleString('sv').replace(' ','T'),r.sta??'',r.lta??'',r.co2??'',r.voc??'',r.temp,r.hum,r.pres].join(','))}catch(x){}});
+  try{await navigator.clipboard.writeText(lines.join('\n'));$('csv').textContent='Copied'}catch(x){$('csv').textContent='Copy blocked'}
+  setTimeout(()=>$('csv').textContent='Copy as CSV',2000);
+});
+
+/* Live Bluetooth: only offered when this page is opened directly in a browser that supports it */
+let isTop=false;try{isTop=window.top===window}catch(e){}
+if(isTop&&navigator.bluetooth){$('live').style.display='block'}
+async function readLive(all){
+  try{
+    $('msg').className='';$('msg').textContent='Choose the monitor in the list (wave at it first)…';
+    const dev=await navigator.bluetooth.requestDevice(all?{acceptAllDevices:true,optionalServices:[SVC]}:{filters:[{manufacturerData:[{companyIdentifier:0x0334}]}],optionalServices:[SVC]});
+    $('msg').textContent='Connecting…';
+    const srv=await dev.gatt.connect();
+    const ch=await (await srv.getPrimaryService(SVC)).getCharacteristic(CHR);
+    const dv=await ch.readValue();dev.gatt.disconnect();
+    const b=new Uint8Array(dv.buffer.slice(dv.byteOffset,dv.byteOffset+20));
+    const t=Date.now();show(decode(b),t,'Live reading');addHex(hexOf(b),t);
+    $('msg').className='ok';$('msg').textContent='Read live and saved to the log.';
+  }catch(e){$('msg').className='bad';$('msg').textContent=e.name==='NotFoundError'?'No monitor picked. Try Show all devices.':'Couldn\u2019t read: '+e.message}
+}
+$('bt').addEventListener('click',()=>readLive(false));
+$('btAll').addEventListener('click',()=>readLive(true));
+
+const latest=log.slice().sort((a,b)=>b.t-a.t)[0];
+if(latest){try{show(decode(parse(latest.hex)),latest.t,'Last saved reading')}catch(e){}}
+renderLog();
+}
+</script>
+<script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
+</body>
+</html>
