@@ -75,6 +75,11 @@ ol{margin:0;padding-left:1.2em;color:var(--mute)}
 ol li{margin-bottom:6px}
 ol code{color:var(--ink);font-size:14px}
 #live{display:none;margin-top:14px;padding-top:14px;border-top:1px solid var(--line)}
+.auto{display:flex;align-items:center;gap:10px;min-height:44px;margin-top:10px;font-weight:600;cursor:pointer}
+.auto input{width:24px;height:24px;accent-color:var(--red)}
+#autoS{margin:2px 0 0;color:var(--mute);font-size:14px}
+details{margin-top:14px;background:var(--panel);border-radius:10px;padding:12px 16px}
+summary{font-weight:600;cursor:pointer;min-height:32px}
 </style>
 <section class="input">
   <div>
@@ -93,6 +98,8 @@ ol code{color:var(--ink);font-size:14px}
         <button id="bt">Connect and read</button>
         <button id="btAll" class="alt">Show all devices</button>
       </div>
+      <label class="auto"><input type="checkbox" id="auto"> Read automatically every 15 minutes</label>
+      <p id="autoS">Keep this page open with the screen on. Android pauses pages in the background.</p>
     </div>
   </div>
   <div>
@@ -126,6 +133,13 @@ footer{margin-top:20px;color:var(--mute);font-size:14px}
   </header>
   <div class="scroll" id="logWrap"></div>
   <p style="color:var(--mute);font-size:14px;margin:8px 0 0">The log is kept in this browser on this phone only. Use Copy as CSV to keep it somewhere safe.</p>
+  <details>
+    <summary>Restore from a CSV backup</summary>
+    <label for="csvIn" style="display:block;color:var(--mute);margin:8px 0 6px">Paste a CSV made with Copy as CSV. Readings already in the log are skipped.</label>
+    <textarea id="csvIn" spellcheck="false" autocomplete="off" placeholder="time,radon_24h_bq_m3,…"></textarea>
+    <div class="row"><button id="restore">Restore</button></div>
+    <p id="restS" style="margin:8px 0 0"></p>
+  </details>
 </section>
 
 <footer>Radon is compared with the Health Canada guideline of 200 Bq/m³. CO₂, VOC and humidity bands are rough comfort guides. A Wave Plus is a screening monitor, not a C-NRPP long-term test device.</footer>
@@ -205,21 +219,89 @@ $('csv').addEventListener('click',async()=>{
 /* Live Bluetooth: only offered when this page is opened directly in a browser that supports it */
 let isTop=false;try{isTop=window.top===window}catch(e){}
 if(isTop&&navigator.bluetooth){$('live').style.display='block'}
-async function readLive(all){
+let dev=null,nextAt=0,timer=null,wl=null;
+const EVERY=15*60*1000,AKEY='waveplus-auto-v1',DKEY='waveplus-dev-v1';
+const say=(c,t)=>{$('msg').className=c;$('msg').textContent=t};
+async function pick(all){
+  dev=await navigator.bluetooth.requestDevice(all?{acceptAllDevices:true,optionalServices:[SVC]}:{filters:[{manufacturerData:[{companyIdentifier:0x0334}]}],optionalServices:[SVC]});
+  try{localStorage.setItem(DKEY,dev.id)}catch(e){}
+}
+async function known(){
+  if(!navigator.bluetooth.getDevices)return null;
+  let id=null;try{id=localStorage.getItem(DKEY)}catch(e){}
+  const ds=await navigator.bluetooth.getDevices();
+  return ds.find(d=>d.id===id)||null;
+}
+async function readOnce(src){
+  say('','Connecting…');
+  const srv=await dev.gatt.connect();
   try{
-    $('msg').className='';$('msg').textContent='Choose the monitor in the list (wave at it first)…';
-    const dev=await navigator.bluetooth.requestDevice(all?{acceptAllDevices:true,optionalServices:[SVC]}:{filters:[{manufacturerData:[{companyIdentifier:0x0334}]}],optionalServices:[SVC]});
-    $('msg').textContent='Connecting…';
-    const srv=await dev.gatt.connect();
     const ch=await (await srv.getPrimaryService(SVC)).getCharacteristic(CHR);
-    const dv=await ch.readValue();dev.gatt.disconnect();
+    const dv=await ch.readValue();
     const b=new Uint8Array(dv.buffer.slice(dv.byteOffset,dv.byteOffset+20));
-    const t=Date.now();show(decode(b),t,'Live reading');addHex(hexOf(b),t);
-    $('msg').className='ok';$('msg').textContent='Read live and saved to the log.';
-  }catch(e){$('msg').className='bad';$('msg').textContent=e.name==='NotFoundError'?'No monitor picked. Try Show all devices.':'Couldn\u2019t read: '+e.message}
+    const t=Date.now();show(decode(b),t,src);addHex(hexOf(b),t);
+    say('ok',src+' saved to the log.');
+  }finally{try{dev.gatt.disconnect()}catch(e){}}
+}
+const errText=e=>e.name==='NotFoundError'?'No monitor picked. Try Show all devices.':'Couldn\u2019t read: '+e.message;
+async function readLive(all){
+  try{if(!dev||all){say('','Choose the monitor in the list (wave at it first)…');await pick(all)}await readOnce('Live reading')}
+  catch(e){say('bad',errText(e))}
 }
 $('bt').addEventListener('click',()=>readLive(false));
 $('btAll').addEventListener('click',()=>readLive(true));
+
+function autoStatus(){
+  $('autoS').textContent=$('auto').checked?'On. Next read at '+new Date(nextAt).toLocaleTimeString([], {hour:'numeric',minute:'2-digit'})+'. Keep this page open with the screen on.':'Keep this page open with the screen on. Android pauses pages in the background.';
+}
+async function tick(){
+  if(!$('auto').checked||Date.now()<nextAt)return;
+  nextAt=Date.now()+EVERY;autoStatus();
+  try{await readOnce('Auto reading')}catch(e){say('bad',errText(e)+' Will try again at the next check.')}
+}
+async function awake(){try{if(navigator.wakeLock&&document.visibilityState==='visible')wl=await navigator.wakeLock.request('screen')}catch(e){}}
+function startAuto(){
+  try{localStorage.setItem(AKEY,'1')}catch(e){}
+  nextAt=0;clearInterval(timer);timer=setInterval(tick,20000);awake();tick();
+}
+function stopAuto(){
+  try{localStorage.removeItem(AKEY)}catch(e){}
+  clearInterval(timer);timer=null;try{wl&&wl.release()}catch(e){}wl=null;autoStatus();
+}
+$('auto').addEventListener('change',async e=>{
+  if(!e.target.checked){stopAuto();return}
+  try{if(!dev)dev=await known();if(!dev){say('','Choose the monitor in the list (wave at it first)…');await pick(false)}startAuto()}
+  catch(x){e.target.checked=false;autoStatus();say('bad',errText(x))}
+});
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&$('auto').checked){awake();tick()}});
+(async()=>{
+  let on=false;try{on=localStorage.getItem(AKEY)==='1'}catch(e){}
+  if(!on||!isTop||!navigator.bluetooth)return;
+  try{dev=await known()}catch(e){}
+  if(dev){$('auto').checked=true;startAuto()}else{stopAuto();say('','Auto-read was on. Tap it again to restart.')}
+})();
+
+/* Restore from CSV */
+function encode(r){
+  const b=new Uint8Array(20),d=new DataView(b.buffer),w=(i,v)=>d.setUint16(i,v,true),n=v=>v===''||v==null||isNaN(+v)?65535:Math.round(+v);
+  b[0]=1;b[1]=Math.round(+r.hum*2);w(4,n(r.sta));w(6,n(r.lta));w(8,Math.round(+r.temp*100));w(10,Math.round(+r.pres*50));w(12,n(r.co2));w(14,n(r.voc));
+  return hexOf(b);
+}
+$('restore').addEventListener('click',()=>{
+  const lines=$('csvIn').value.trim().split(/\r?\n/).filter(l=>l&&!/^time/i.test(l));
+  const have=new Set(log.map(e=>e.t));let added=0,bad=0;
+  for(const l of lines){
+    const [time,sta,lta,co2,voc,temp,hum,pres]=l.split(',').map(x=>x.trim());
+    const t=Date.parse(time);
+    if(isNaN(t)||temp===undefined||pres===undefined||isNaN(+temp)){bad++;continue}
+    if(have.has(t))continue;
+    log.push({t,hex:encode({sta,lta,co2,voc,temp,hum,pres})});have.add(t);added++;
+  }
+  store();renderLog();
+  $('restS').className=added?'ok':'bad';
+  $('restS').textContent=`Restored ${added} reading${added===1?'':'s'}`+(bad?`, skipped ${bad} line${bad===1?'':'s'} that didn\u2019t look right.`:'.');
+  if(added)$('csvIn').value='';
+});
 
 const latest=log.slice().sort((a,b)=>b.t-a.t)[0];
 if(latest){try{show(decode(parse(latest.hex)),latest.t,'Last saved reading')}catch(e){}}
