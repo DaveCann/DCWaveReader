@@ -4,11 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Wave Plus reader</title>
-<meta name="claude:search" content="A decoder for Airthings Wave Plus air quality monitors. Paste the raw Bluetooth value copied from nRF Connect and it shows radon short and long-term averages, CO2, VOCs, temperature, humidity and pressure, with a running log of readings. Looks like a steel control-room readout panel with one big radon number. Also called an Airthings BLE decoder or radon monitor reader.">
+<meta name="claude:search" content="A decoder for Airthings Wave Plus air quality monitors. Paste the raw Bluetooth value copied from nRF Connect and it shows radon short and long-term averages, CO2, VOCs, temperature, humidity and pressure, with a running log of readings, outdoor pressure, temperature and wind from Environment Canada, an elevation-corrected pressure comparison and an estimated stack effect. Looks like a steel control-room readout panel with one big radon number. Also called an Airthings BLE decoder or radon monitor reader.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@600;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
 <style>
-:root{color-scheme:light dark;--bg:light-dark(#d5dbe0,#16191c);--panel:light-dark(#fff,#20252a);--ink:light-dark(#0b0d0f,#eef1f3);--mute:light-dark(#4a535b,#9aa5ae);--line:light-dark(#b9c2c9,#333b42);--red:#e8251a;--ok:light-dark(#1d6b3a,#5fcf8a);--warn:light-dark(#8a5a00,#f0b544)}
+:root{color-scheme:light dark;--ov:light-dark(#2f6690,#7fb2e0);--bg:light-dark(#d5dbe0,#16191c);--panel:light-dark(#fff,#20252a);--ink:light-dark(#0b0d0f,#eef1f3);--mute:light-dark(#4a535b,#9aa5ae);--line:light-dark(#b9c2c9,#333b42);--red:#e8251a;--ok:light-dark(#1d6b3a,#5fcf8a);--warn:light-dark(#8a5a00,#f0b544)}
 :root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
 *{box-sizing:border-box;min-width:0}
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
@@ -18,6 +18,7 @@ button{font:600 16px Inter,sans-serif;min-height:44px;padding:0 18px;border-radi
 button.alt{background:transparent;color:var(--ink)}
 button:focus-visible,textarea:focus-visible{outline:3px solid var(--red);outline-offset:2px}
 .scroll{overflow-x:auto}
+.note{color:var(--mute);font-size:14px;margin:10px 0 0}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 </style>
 </head>
@@ -63,6 +64,55 @@ header p{margin:0;color:var(--mute)}
   </div>
   <div class="strips" id="strips"></div>
 </section>
+
+<style>
+.trend{margin-top:24px;background:var(--panel);border-radius:14px;padding:20px}
+.trend header{margin-bottom:10px}
+.trend h2,.events h2{font-size:clamp(24px,4vw,32px)}
+.seg{display:flex;flex-wrap:wrap;gap:6px}
+.seg button{min-height:40px;padding:0 12px;font-size:15px;background:transparent;color:var(--ink);border-color:var(--line)}
+.seg button[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.ctl{display:flex;flex-wrap:wrap;gap:10px 20px;align-items:center;margin-bottom:10px}
+.ctl label{font-size:14px;color:var(--mute)}
+.ctl input{width:90px;font:16px Inter,sans-serif;min-height:40px;padding:0 10px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--ink)}
+#chart{display:block;width:100%;height:320px}
+#chart text{font:12px Inter,sans-serif;fill:var(--mute)}
+.key{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:14px;color:var(--mute);margin-top:6px}
+.key i{display:inline-block;width:18px;height:3px;vertical-align:middle;margin-right:6px}
+.events{margin-top:24px;display:grid;grid-template-columns:minmax(0,3fr) minmax(0,2fr);gap:12px}
+@media(max-width:900px){.events{grid-template-columns:minmax(0,1fr)}}
+.events>div{background:var(--panel);border-radius:14px;padding:20px}
+.events table{background:transparent}
+.events td,.events th{padding:8px 10px}
+.r{font-weight:600}
+</style>
+<section class="trend">
+  <header>
+    <h2 id="trendT">Radon over time</h2>
+    <div class="seg" id="range"><button data-r="48" aria-pressed="false">48 h</button><button data-r="168" aria-pressed="true">7 days</button><button data-r="720" aria-pressed="false">30 days</button><button data-r="0" aria-pressed="false">All</button></div>
+  </header>
+  <div class="ctl">
+    <div class="seg" id="ovl"><button data-o="none" aria-pressed="false">Radon only</button><button data-o="sp" aria-pressed="true">+ Outdoor pressure</button><button data-o="at" aria-pressed="false">+ Outdoor temp</button><button data-o="ws" aria-pressed="false">+ Wind</button></div>
+    <label for="th">Threshold (Bq/m³)</label><input id="th" type="number" step="10" inputmode="numeric" value="200">
+  </div>
+  <svg id="chart" role="img" aria-label="Radon short-term average over time with weather overlay"></svg>
+  <div class="key" id="key"></div>
+</section>
+
+<section class="events">
+  <div>
+    <h2>Times above threshold</h2>
+    <p class="note" id="evNote" style="margin:4px 0 10px"></p>
+    <div class="scroll" id="evWrap"></div>
+  </div>
+  <div>
+    <h2>What lines up with radon</h2>
+    <p class="note" style="margin:4px 0 10px">Correlation (r) between the radon short-term average and each weather driver, measured over the 24 hours before, at different delays. Closer to ±1 is a stronger link.</p>
+    <div class="scroll" id="corrWrap"></div>
+    <p class="note" id="corrNote"></p>
+  </div>
+</section>
+
 
 <style>
 .input{margin-top:24px;background:var(--panel);border-radius:14px;padding:20px;display:grid;grid-template-columns:minmax(0,3fr) minmax(0,2fr);gap:20px}
@@ -115,6 +165,63 @@ summary{font-weight:600;cursor:pointer;min-height:32px}
 </section>
 
 <style>
+.press{background:var(--panel);border-radius:14px;padding:20px;display:grid;grid-template-columns:minmax(0,2fr) minmax(0,3fr);gap:20px}
+@media(max-width:760px){.press{grid-template-columns:minmax(0,1fr)}}
+.press h2{font-size:24px;margin-bottom:8px}
+.fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.fields label{font-size:14px;color:var(--mute);display:block;margin-bottom:4px}
+.fields input{width:100%;font:16px Inter,sans-serif;min-height:44px;padding:0 10px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--ink)}
+.fields input:focus-visible{outline:3px solid var(--red);outline-offset:2px}
+.sum{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}
+.sum div{background:var(--bg);border-radius:10px;padding:12px}
+.sum b{display:block;font-family:"Inter Tight";font-size:28px;line-height:1.1}
+.sum span{font-size:14px;color:var(--mute)}
+</style>
+<style>
+.sync{margin-top:24px;background:var(--panel);border-radius:14px;padding:20px}
+.sync h2{font-size:24px;margin-bottom:6px}
+#syncS{font-weight:500;margin:10px 0 0}
+</style>
+<section class="sync">
+  <h2>OneDrive sync</h2>
+  <div id="syncDesk" hidden>
+    <p class="note" style="margin:0 0 10px">Pick a CSV inside your OneDrive folder once. The page rewrites it after every change, and OneDrive syncs it.</p>
+    <div class="row">
+      <button id="syncNew">Create sync file</button>
+      <button id="syncOld" class="alt">Use existing sync file</button>
+      <button id="syncRe" hidden>Reconnect sync file</button>
+      <button id="addPhone" class="alt">Add phone CSV data</button>
+    </div>
+    <input type="file" id="phoneFile" accept=".csv,text/csv,text/plain" multiple hidden>
+  </div>
+  <div id="syncPhone" hidden>
+    <p class="note" style="margin:0 0 10px">Saves this phone's log as a CSV. Choose OneDrive in the share list, then use Add phone CSV data on the desktop to merge it.</p>
+    <div class="row"><button id="sharePhone">Save CSV to OneDrive</button></div>
+  </div>
+  <p id="syncS"></p>
+</section>
+
+<details class="pcal" style="margin-top:24px"><summary style="font-weight:600;min-height:44px;display:flex;align-items:center">Pressure calibration: elevation offset and sensor bias</summary>
+<section class="press" style="margin-top:8px">
+  <div>
+    <h2>Settings</h2>
+    <div class="fields">
+      <div><label for="elev">Basement elevation (m)</label><input id="elev" type="number" step="0.1" inputmode="decimal" placeholder="From your DEM"></div>
+      <div><label for="stackH">Stack height (m)</label><input id="stackH" type="number" step="0.1" inputmode="decimal" value="3"></div>
+      <div><label for="tinLo">Upstairs temp, low (°C)</label><input id="tinLo" type="number" step="0.5" inputmode="decimal" value="20"></div>
+      <div><label for="tinHi">Upstairs temp, high (°C)</label><input id="tinHi" type="number" step="0.5" inputmode="decimal" value="23"></div>
+    </div>
+    <p class="note">Stack height is roughly from the basement floor to the house's neutral pressure plane, often about mid-height of the heated space. Settings are saved on this device, and every reading is recalculated when you change them.</p>
+  </div>
+  <div>
+    <h2>Indoor basement vs outdoor</h2>
+    <div class="sum" id="sum"></div>
+    <p class="note" id="sumNote"></p>
+  </div>
+</section>
+</details>
+
+<style>
 .log{margin-top:24px}
 .log header{margin-bottom:8px}
 .log h2{font-size:24px}
@@ -129,31 +236,51 @@ footer{margin-top:20px;color:var(--mute);font-size:14px}
 <section class="log">
   <header>
     <h2>Reading log</h2>
-    <div class="row" style="margin:0"><button id="csv" class="alt">Copy as CSV</button></div>
+    <div class="row" style="margin:0"><button id="dl">Download CSV</button><button id="csv" class="alt">Copy as CSV</button><button id="fill" class="alt">Fill missing outdoor data</button></div>
   </header>
   <div class="scroll" id="logWrap"></div>
-  <p style="color:var(--mute);font-size:14px;margin:8px 0 0">The log is kept in this browser on this phone only. Use Copy as CSV to keep it somewhere safe.</p>
+  <p id="logS" style="color:var(--mute);font-size:14px;margin:8px 0 0">The log is kept in this browser on this device. Use OneDrive sync below, or download the CSV now and then, to keep it safe.</p>
   <details>
-    <summary>Restore from a CSV backup</summary>
-    <label for="csvIn" style="display:block;color:var(--mute);margin:8px 0 6px">Paste a CSV made with Copy as CSV. Readings already in the log are skipped.</label>
+    <summary>Import a CSV (from your phone or a backup)</summary>
+    <label for="csvFile" style="display:block;color:var(--mute);margin:8px 0 6px">Choose a CSV file made with Download CSV or Copy as CSV</label>
+    <input type="file" id="csvFile" accept=".csv,text/csv,text/plain" style="font:16px Inter,sans-serif;min-height:44px">
+    <label for="csvIn" style="display:block;color:var(--mute);margin:8px 0 6px">Or paste the CSV text. Readings already in the log are skipped.</label>
     <textarea id="csvIn" spellcheck="false" autocomplete="off" placeholder="time,radon_24h_bq_m3,…"></textarea>
-    <div class="row"><button id="restore">Restore</button></div>
+    <div class="row"><button id="restore">Import pasted CSV</button></div>
     <p id="restS" style="margin:8px 0 0"></p>
   </details>
 </section>
 
-<footer>Radon is compared with the Health Canada guideline of 200 Bq/m³. CO₂, VOC and humidity bands are rough comfort guides. A Wave Plus is a screening monitor, not a C-NRPP long-term test device.</footer>
+<footer>Radon is compared with the Health Canada guideline of 200 Bq/m³. CO₂, VOC and humidity bands are rough comfort guides. A Wave Plus is a screening monitor, not a C-NRPP long-term test device. Outdoor pressure, temperature and wind are the nearest Environment Canada observation from Sydney airport (CYQY), within 75 minutes of each reading. Recent readings use the real-time feed (last 30 days); older ones, or any the real-time feed misses, use Historical Climate Data for Sydney A (climate ID 8205701, then 8205703 and Sydney CS 8205702), which may lag by a day or more and has no gusts or sea-level pressure. Predicted offset uses the hypsometric equation between the airport barometer height (62 m unless the station reports its own) and your basement elevation, with the outdoor temperature for the air column. Expected indoor minus outdoor is that offset less the estimated stack depressurization; the residual is what is left, mostly sensor bias plus the distance between your house and the airport. Stack effect is estimated as P·g·h/R·(1/T<sub>out</sub> − 1/T<sub>in</sub>) using the upstairs temperature range; wind effects are logged but not modelled.</footer>
 </main>
 
 <script>
 {
-const SVC='b42e1c08-ade7-11e4-89d3-123b93f75cba',CHR='b42e2a68-ade7-11e4-89d3-123b93f75cba',KEY='waveplus-log-v1';
+const SVC='b42e1c08-ade7-11e4-89d3-123b93f75cba',CHR='b42e2a68-ade7-11e4-89d3-123b93f75cba',KEY='waveplus-log-v1',SKEY='waveplus-settings-v1';
+/* Outdoor data: Environment Canada SWOB real-time observations (last ~30 days) */
+const STATION='CYQY',STN_ELEV=62,API='https://api.weather.gc.ca/collections/swob-realtime/items';
+/* Fallback: Historical Climate Data, hourly. Sydney A current station first, then the newer and the climate-station IDs */
+const CLIM_API='https://api.weather.gc.ca/collections/climate-hourly/items',CLIM_IDS=['8205701','8205703','8205702'];
+const G=9.80665,RD=287.05;
 const $=id=>document.getElementById(id);
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 let log=[],cur=null;
 try{log=JSON.parse(localStorage.getItem(KEY)||'null')||[]}catch(e){log=[]}
-const store=()=>{try{localStorage.setItem(KEY,JSON.stringify(log))}catch(e){}};
+const store=()=>{try{localStorage.setItem(KEY,JSON.stringify(log))}catch(e){}scheduleSync()};
+const pending=new Set(),outErr={};
 
+/* ---- Settings ---- */
+const S={elev:null,stackH:3,tinLo:20,tinHi:23,th:200};
+try{Object.assign(S,JSON.parse(localStorage.getItem(SKEY)||'{}'))}catch(e){}
+const nv=v=>v===''||v==null||isNaN(+v)?null:+v;
+function loadSettings(){$('th').value=S.th??200;$('elev').value=S.elev??'';$('stackH').value=S.stackH??'';$('tinLo').value=S.tinLo??'';$('tinHi').value=S.tinHi??''}
+function readSettings(){
+  S.elev=nv($('elev').value);S.stackH=nv($('stackH').value);S.tinLo=nv($('tinLo').value);S.tinHi=nv($('tinHi').value);S.th=nv($('th').value)??200;
+  try{localStorage.setItem(SKEY,JSON.stringify(S))}catch(e){}
+  renderAll();
+}
+
+/* ---- Decoding ---- */
 function parse(text){
   const run=text.match(/[0-9A-Fa-f]{2}(?:[-\s:,]+[0-9A-Fa-f]{2}){19,}/);
   let hex=run?run[0].replace(/[^0-9A-Fa-f]/g,''):(text.match(/[0-9A-Fa-f]{40,}/)||[''])[0];
@@ -168,61 +295,269 @@ function decode(b){
   return{hum:d.getUint8(1)/2,sta:rn(u(4)),lta:rn(u(6)),temp:u(8)/100,pres:u(10)/50,co2:nn(u(12)),voc:nn(u(14))};
 }
 const hexOf=b=>Array.from(b,x=>x.toString(16).padStart(2,'0').toUpperCase()).join('-');
+function encode(r){
+  const b=new Uint8Array(20),d=new DataView(b.buffer),w=(i,v)=>d.setUint16(i,v,true),n=v=>v===''||v==null||isNaN(+v)?65535:Math.round(+v);
+  b[0]=1;b[1]=Math.round(+r.hum*2);w(4,n(r.sta));w(6,n(r.lta));w(8,Math.round(+r.temp*100));w(10,Math.round(+r.pres*50));w(12,n(r.co2));w(14,n(r.voc));
+  return hexOf(b);
+}
+const dec=e=>{try{return decode(parse(e.hex))}catch(x){return null}};
+
+/* ---- Pressure physics ---- */
+const hasP=e=>!!(e&&e.out&&e.out.sp!=null);
+function predicted(e){ /* hPa the basement should read above the airport station pressure, from elevation alone */
+  if(!hasP(e)||S.elev==null)return null;
+  const o=e.out,ze=o.ze??STN_ELEV,T=(o.at??5)+273.15;
+  return o.sp*(Math.exp(G*(ze-S.elev)/(RD*T))-1);
+}
+function stack(e,tin){ /* Pa of basement depressurization from stack effect */
+  if(!hasP(e)||e.out.at==null||S.stackH==null||tin==null)return null;
+  const To=e.out.at+273.15,Ti=tin+273.15;
+  return e.out.sp*100*G/RD*S.stackH*(1/To-1/Ti);
+}
+function calc(e){
+  const r=dec(e);if(!r||!hasP(e))return{};
+  const meas=r.pres-e.out.sp,pred=predicted(e);
+  const mid=S.tinLo!=null&&S.tinHi!=null?(S.tinLo+S.tinHi)/2:(S.tinLo??S.tinHi);
+  const st=stack(e,mid),stLo=stack(e,S.tinLo),stHi=stack(e,S.tinHi);
+  const resid=pred==null?null:meas-(pred-(st??0)/100);
+  return{meas,pred,st,stLo,stHi,resid};
+}
+
+/* ---- Formatting ---- */
 const radonS=v=>v==null?['','Not enough data yet']:v>=200?['bad','Above the 200 Bq/m³ guideline']:v>=100?['warn','Below guideline, worth watching']:['ok','Well below the 200 Bq/m³ guideline'];
 const BANDS=[
   {k:'co2',name:'CO₂',unit:'ppm',max:2000,f:v=>v<800?['ok','Good ventilation']:v<=1000?['warn','A little stuffy, air the room']:['bad','High, ventilate']},
   {k:'voc',name:'VOCs',unit:'ppb',max:2000,f:v=>v<250?['ok','Low']:v<2000?['warn','Elevated']:['bad','High']},
   {k:'hum',name:'Humidity',unit:'%',max:100,f:v=>v<30?['warn','Dry']:v<=60?['ok','Comfortable']:['warn','Humid']},
-  {k:'temp',name:'Temperature',unit:'°C',max:40,f:()=>['','']},
-  {k:'pres',name:'Pressure',unit:'hPa',max:0,f:()=>['','']}
+  {k:'temp',name:'Basement temperature',unit:'°C',max:40,f:()=>['','']},
+  {k:'pres',name:'Basement pressure',unit:'hPa',max:0,f:()=>['','']}
 ];
-const fmt=(k,v)=>v==null?'–':k==='temp'||k==='pres'?v.toFixed(1):k==='hum'?v.toFixed(1).replace(/\.0$/,''):String(v);
+const fmt=(k,v)=>v==null?'–':k==='temp'||k==='pres'?(+v).toFixed(1):k==='hum'?(+v).toFixed(1).replace(/\.0$/,''):String(v);
+const fx=(v,d=1)=>v==null||isNaN(v)?'–':(+v).toFixed(d);
+const sg=(v,d=2)=>v==null||isNaN(v)?'–':(v>=0?'+':'')+(+v).toFixed(d);
 const tstr=t=>new Date(t).toLocaleString([], {month:'short',day:'numeric',hour:'numeric',minute:'2-digit'});
+const hm=t=>new Date(t).toLocaleTimeString([], {hour:'numeric',minute:'2-digit'});
+const csvTime=t=>new Date(t).toLocaleString('sv').replace(' ','T');
+const compass=d=>d==null?'':['N','NNE','NE','ENE','E','ESE','SE','SSE','S','SSW','SW','WSW','W','WNW','NW','NNW'][Math.round(((d%360)+360)%360/22.5)%16];
+const windTxt=o=>!o||o.ws==null?'–':(o.ws<1?'Calm':compass(o.wd)+' '+Math.round(o.ws))+(o.wg!=null&&o.wg>o.ws?' g'+Math.round(o.wg):'');
 
-function show(r,t,src){
-  cur={r,t};
+/* ---- Display ---- */
+function outStrips(e){
+  let n='–',s='Saved readings get outdoor pressure, temperature and wind from Sydney airport.',t='–',ws='–',wsub='';
+  if(e){
+    if(hasP(e)||(e.out&&e.out.slp!=null)){
+      const o=e.out;n=fx(o.sp??o.slp);
+      s=(o.sp!=null?'Station pressure':'Sea-level pressure')+(o.sp!=null&&o.slp!=null?' \u00b7 sea level '+fx(o.slp)+' hPa':'')+' \u00b7 observed '+hm(o.ot)+(o.src&&o.src.startsWith('climate')?' (historical archive)':'');
+      t=fx(o.at);ws=windTxt(o);wsub=o.ws!=null?'km/h'+(o.wd!=null?' \u00b7 from '+Math.round(o.wd)+'°':''):'';
+    }else if(pending.has(e.t))s='Fetching from Environment Canada\u2026';
+    else if(outErr[e.t])s=outErr[e.t];
+    else if(e.out&&e.out.na)s='No Environment Canada observation within 75 minutes of this reading.';
+  }
+  return `<div class="strip"><span class="k">Outdoor pressure, Sydney airport</span><span class="n">${esc(n)}<small>hPa</small></span><span class="s">${esc(s)}</span></div>`+
+    `<div class="strip"><span class="k">Outdoor temperature and wind</span><span class="n">${esc(t)}<small>°C</small></span><span class="s">Wind ${esc(ws)} ${esc(wsub)}</span></div>`;
+}
+function show(r,t,src,e){
+  cur={r,t,e,src};
   $('when').textContent=(src||'Reading')+' \u00b7 '+tstr(t);
   $('sta').textContent=r.sta==null?'–':r.sta;
   const [c,s]=radonS(r.sta);$('staS').className='st '+c;$('staS').textContent=s;
   $('lta').textContent=r.lta==null?'–':r.lta;
   $('strips').innerHTML=BANDS.map(b=>{const v=r[b.k],[c,s]=v==null?['','No data']:b.f(v);
     const w=b.max&&v!=null?Math.min(100,v/b.max*100):0;
-    return `<div class="strip"><span class="k">${b.name}</span><span class="n ${c}">${esc(fmt(b.k,v))}<small>${b.unit}</small></span>${b.max?`<span class="bar ${c||''}"><i style="width:${w}%"></i></span>`:''}${s?`<span class="s ${c}">${esc(s)}</span>`:''}</div>`}).join('');
+    return `<div class="strip"><span class="k">${b.name}</span><span class="n ${c}">${esc(fmt(b.k,v))}<small>${b.unit}</small></span>${b.max?`<span class="bar ${c||''}"><i style="width:${w}%"></i></span>`:''}${s?`<span class="s ${c}">${esc(s)}</span>`:''}</div>`}).join('')+outStrips(e);
+}
+const showEntry=(e,src)=>{const r=dec(e);if(r)show(r,e.t,src,e)};
+function renderSummary(){
+  const latest=log.filter(hasP).sort((a,b)=>b.t-a.t)[0];
+  const c=latest?calc(latest):{};
+  const rows=log.filter(hasP).map(calc).filter(x=>x.meas!=null);
+  const avg=a=>a.length?a.reduce((s,v)=>s+v,0)/a.length:null;
+  const am=avg(rows.map(x=>x.meas)),ar=avg(rows.filter(x=>x.resid!=null).map(x=>x.resid));
+  const cards=[
+    ['Measured, latest',sg(c.meas),'hPa, basement minus outdoor'],
+    ['Predicted from elevation',S.elev==null?'–':sg(c.pred),S.elev==null?'Enter your basement elevation':'hPa, temperature-corrected'],
+    ['Average measured',sg(am),`hPa over ${rows.length} reading${rows.length===1?'':'s'}`],
+    ['Average residual',S.elev==null?'–':sg(ar),'hPa, mostly sensor bias'],
+    ['Stack effect, latest',c.st==null?'–':fx(c.st,1),c.st==null?'Pa, needs outdoor temperature':`Pa depressurization (${fx(Math.min(c.stLo,c.stHi),1)}–${fx(Math.max(c.stLo,c.stHi),1)})`]
+  ];
+  $('sum').innerHTML=cards.map(([k,v,u])=>`<div><span>${esc(k)}</span><b>${esc(v)}</b><span>${esc(u)}</span></div>`).join('');
+  renderRadon();
+  $('sumNote').textContent=rows.length<20?'Give it a few days of readings before trusting the averages; a single hourly comparison is noisy.':'A residual that stays steady is sensor bias you can subtract. One that swings with wind or temperature points to building or weather effects.';
 }
 function renderLog(){
   if(!log.length){$('logWrap').innerHTML='<div class="empty">No readings saved yet.</div>';return}
-  const rows=log.slice().sort((a,b)=>b.t-a.t).map(e=>{let r;try{r=decode(parse(e.hex))}catch(x){return ''}
-    return `<tr><td>${esc(tstr(e.t))}</td><td>${esc(fmt('sta',r.sta))}</td><td>${esc(fmt('lta',r.lta))}</td><td>${esc(fmt('co2',r.co2))}</td><td>${esc(fmt('voc',r.voc))}</td><td>${esc(fmt('temp',r.temp))}</td><td>${esc(fmt('hum',r.hum))}</td><td><button class="alt" data-del="${e.t}" aria-label="Delete reading">✕</button></td></tr>`}).join('');
-  $('logWrap').innerHTML=`<table><thead><tr><th>Time</th><th>Radon 24 h</th><th>Radon long</th><th>CO₂</th><th>VOC</th><th>°C</th><th>RH %</th><th></th></tr></thead><tbody>${rows}</tbody></table>`;
+  const rows=log.slice().sort((a,b)=>b.t-a.t).map(e=>{const r=dec(e);if(!r)return '';
+    const o=e.out||{},pd=pending.has(e.t),c=calc(e),w=pd?'…':null;
+    return `<tr><td>${esc(tstr(e.t))}</td><td>${esc(fmt('sta',r.sta))}</td><td>${esc(fmt('lta',r.lta))}</td><td>${esc(fmt('co2',r.co2))}</td><td>${esc(fmt('voc',r.voc))}</td><td>${esc(fmt('temp',r.temp))}</td><td>${esc(fmt('hum',r.hum))}</td><td>${esc(fmt('pres',r.pres))}</td><td>${esc(w||fx(o.sp))}</td><td>${esc(w||fx(o.at))}</td><td>${esc(w||windTxt(o))}</td><td>${esc(sg(c.meas))}</td><td>${esc(sg(c.pred))}</td><td>${esc(sg(c.resid))}</td><td>${esc(fx(c.st,1))}</td><td><button class="alt" data-del="${e.t}" aria-label="Delete reading">✕</button></td></tr>`}).join('');
+  $('logWrap').innerHTML=`<table><thead><tr><th>Time</th><th>Radon 24 h</th><th>Radon long</th><th>CO₂</th><th>VOC</th><th>Basement °C</th><th>RH %</th><th>Basement hPa</th><th>Outdoor hPa</th><th>Outdoor °C</th><th>Wind km/h</th><th>Measured Δ</th><th>Predicted Δ</th><th>Residual</th><th>Stack Pa</th><th></th></tr></thead><tbody>${rows}</tbody></table>`;
 }
+function renderAll(){renderLog();renderSummary();if(cur&&cur.e)showEntry(cur.e,cur.src)}
+
+/* ---- Outdoor data ---- */
+function pv(p,k){let v=p[k];if(v!=null&&typeof v==='object')v=v.value;if(v==null)v=p[k+'-value'];return v==null||v===''||isNaN(+v)?null:+v}
+function pick(p,prefs,re){
+  for(const k of prefs){const v=pv(p,k);if(v!=null)return [v,k]}
+  for(const k of Object.keys(p)){if(re.test(k)&&!/-(uom|qa|data_flag|value)|_flag/.test(k)){const v=pv(p,k);if(v!=null)return [v,k]}}
+  return [null,null];
+}
+function kmh(p,k,v){if(v==null)return null;const u=String(p[k+'-uom']||'');return /m\/s/i.test(u)?v*3.6:/kt|knot/i.test(u)?v*1.852:v}
+const obsTime=p=>Date.parse(p['date_tm-value']||p.date_tm||p.obs_date_tm||'');
+function fromProps(p){
+  const [at]=pick(p,['air_temp'],/^air_temp$/);
+  const [ws,wsk]=pick(p,['avg_wnd_spd_10m_pst10mts','avg_wnd_spd_10m_pst2mts','avg_wnd_spd_10m_pst1hr','wnd_spd'],/^avg_wnd_spd/);
+  const [wd]=pick(p,['avg_wnd_dir_10m_pst10mts','avg_wnd_dir_10m_pst2mts','avg_wnd_dir_10m_pst1hr','wnd_dir'],/^avg_wnd_dir/);
+  const [wg,wgk]=pick(p,['max_wnd_gst_spd_10m_pst10mts','max_wnd_spd_10m_pst10mts','max_wnd_spd_10m_pst1hr'],/^max_wnd_(gst_)?spd/);
+  let ze=pv(p,'stn_elev');if(ze==null||ze<0||ze>300)ze=null;
+  return{sp:pv(p,'stn_pres'),slp:pv(p,'mslp'),at,ws:kmh(p,wsk,ws),wd,wg:kmh(p,wgk,wg),ze};
+}
+const iso=t=>new Date(t).toISOString().slice(0,19)+'Z';
+async function getJSON(q){
+  const r=await fetch(API+'?'+q,{cache:'no-store'});
+  if(!r.ok)throw new Error('Environment Canada answered '+r.status);
+  return r.json();
+}
+async function fetchSwob(t){
+  const recent=Date.now()-t<3*3600e3;
+  const q=new URLSearchParams({f:'json',lang:'en','icao_stn_id-value':STATION,sortby:'-date_tm-value',limit:recent?'20':'100'});
+  let j;
+  if(recent)j=await getJSON(q);
+  else{const qd=new URLSearchParams(q);qd.set('datetime',iso(t-2*3600e3)+'/'+iso(t+2*3600e3));try{j=await getJSON(qd)}catch(e){j=await getJSON(q)}}
+  let best=null;
+  for(const f of j.features||[]){
+    const p=f.properties||{},ot=obsTime(p),o=fromProps(p);
+    if(isNaN(ot)||(o.sp==null&&o.slp==null))continue;
+    const d=Math.abs(ot-t);if(d>75*60e3)continue;
+    const score=d-(o.sp!=null?1:0)-(o.at!=null?1:0);
+    if(!best||score<best.score)best={score,o:{...o,ot,src:'real-time'}};
+  }
+  return best?best.o:null;
+}
+async function getClim(q){const r=await fetch(CLIM_API+'?'+q,{cache:'no-store'});if(!r.ok)throw new Error('Environment Canada answered '+r.status);return r.json()}
+async function fetchClimate(t){
+  for(const id of CLIM_IDS){
+    const base={f:'json',lang:'en',CLIMATE_IDENTIFIER:id,limit:'60'};
+    let feats=[];
+    try{const q=new URLSearchParams(base);q.set('datetime',iso(t-2*3600e3)+'/'+iso(t+2*3600e3));feats=(await getClim(q)).features||[]}catch(e){}
+    if(!feats.length){
+      for(const day of new Set([t-2*3600e3,t,t+2*3600e3].map(x=>new Date(x).toISOString().slice(0,10)))){
+        const [Y,M,D]=day.split('-').map(Number);
+        try{feats=feats.concat((await getClim(new URLSearchParams({...base,UTC_YEAR:Y,UTC_MONTH:M,UTC_DAY:D}))).features||[])}catch(e){}
+      }
+    }
+    let best=null;
+    for(const f of feats){
+      const p=f.properties||{},ot=Date.parse(p.UTC_DATE||'');
+      let sp=pv(p,'STATION_PRESSURE');if(sp==null||isNaN(ot))continue;
+      if(sp<200)sp*=10; /* kPa to hPa */
+      const d=Math.abs(ot-t);if(d>75*60e3)continue;
+      let wd=pv(p,'WIND_DIRECTION');if(wd!=null&&wd<=36)wd*=10; /* tens of degrees */
+      const ws=pv(p,'WIND_SPEED'),at=pv(p,'TEMP');
+      if(!best||d<best.d)best={d,o:{sp,slp:null,at,ws,wd,wg:null,ze:null,ot,src:'climate '+id}};
+    }
+    if(best)return best.o;
+  }
+  return null;
+}
+async function fetchOutdoor(t){
+  let o=null,err=null;
+  if(Date.now()-t<30*86400e3){try{o=await fetchSwob(t)}catch(e){err=e}}
+  if(!o||o.sp==null){try{const c=await fetchClimate(t);if(c)o=c}catch(e){err=err||e}}
+  if(o)return o;
+  if(err)throw err;
+  return{na:1,at:null};
+}
+async function attach(e){
+  if(pending.has(e.t))return;
+  pending.add(e.t);delete outErr[e.t];refresh(e);
+  try{e.out=await fetchOutdoor(e.t)}
+  catch(x){outErr[e.t]='Couldn\u2019t reach Environment Canada ('+(x.message||'network error')+'). Use Fill missing outdoor data to try again.'}
+  pending.delete(e.t);store();refresh(e);
+}
+function refresh(e){renderLog();renderSummary();if(cur&&cur.e&&cur.e.t===e.t)showEntry(cur.e,cur.src)}
+const complete=e=>hasP(e)&&('at' in e.out);
+$('fill').addEventListener('click',async()=>{
+  const todo=log.filter(e=>!complete(e)),old=0;
+  if(!todo.length){$('logS').textContent='Nothing to fill.';return}
+  $('fill').disabled=true;
+  for(let i=0;i<todo.length;i++){$('logS').textContent=`Looking up outdoor data ${i+1} of ${todo.length}\u2026`;await attach(todo[i])}
+  const got=todo.filter(complete).length;
+  $('logS').textContent=`Filled ${got} of ${todo.length}.`+(got<todo.length?' The rest had no Environment Canada observation within 75 minutes yet; the historical archive can lag, so try again in a day or two.':'');
+  $('fill').disabled=false;
+});
+
+/* ---- Pasting and saving ---- */
 function onInput(){
   const v=$('hex').value.trim();
   if(!v){$('msg').textContent='';return}
-  try{const b=parse(v);show(decode(b),Date.now(),'Pasted reading');$('msg').className='ok';$('msg').textContent='Decoded. Tap Add to log to keep it.'}
+  try{const b=parse(v);show(decode(b),Date.now(),'Pasted reading',null);$('msg').className='ok';$('msg').textContent='Decoded. Tap Add to log to keep it.'}
   catch(e){$('msg').className='bad';$('msg').textContent=e.message}
 }
 $('hex').addEventListener('input',onInput);
 $('clear').addEventListener('click',()=>{$('hex').value='';$('msg').textContent='';$('hex').focus()});
-function addHex(hex,t){log.push({t,hex});if(log.length>500)log=log.slice(-500);store();renderLog()}
+function addHex(hex,t,src){
+  const e={t,hex};log.push(e);if(log.length>3000)log=log.slice(-3000);store();renderLog();
+  showEntry(e,src);attach(e);return e;
+}
 $('save').addEventListener('click',()=>{
-  try{const b=parse($('hex').value);decode(b);addHex(hexOf(b),cur?.t||Date.now());$('hex').value='';$('msg').className='ok';$('msg').textContent='Saved to the log.'}
+  try{const b=parse($('hex').value);decode(b);addHex(hexOf(b),cur?.t||Date.now(),'Pasted reading');$('hex').value='';$('msg').className='ok';$('msg').textContent='Saved to the log.'}
   catch(e){$('msg').className='bad';$('msg').textContent=e.message||'Paste a reading first.'}
 });
-$('logWrap').addEventListener('click',e=>{const t=e.target.closest('[data-del]');if(!t)return;log=log.filter(x=>String(x.t)!==t.dataset.del);store();renderLog()});
+$('logWrap').addEventListener('click',e=>{const t=e.target.closest('[data-del]');if(!t)return;log=log.filter(x=>String(x.t)!==t.dataset.del);store();renderLog();renderSummary()});
+for(const id of ['elev','stackH','tinLo','tinHi','th'])$(id).addEventListener('input',readSettings);
+
+/* ---- CSV ---- */
+const COLS=['time','radon_24h_bq_m3','radon_long_bq_m3','co2_ppm','voc_ppb','temp_c','humidity_pct','pressure_hpa','outdoor_station_pressure_hpa','outdoor_sea_level_pressure_hpa','outdoor_obs_time','outdoor_temp_c','wind_dir_deg','wind_speed_kmh','wind_gust_kmh','station_elev_m','measured_diff_hpa','predicted_offset_hpa','residual_hpa','stack_effect_pa'];
+const r3=v=>v==null||isNaN(v)?'':Math.round(v*1000)/1000;
+function csvText(){
+  const lines=[COLS.join(',')];
+  log.slice().sort((a,b)=>a.t-b.t).forEach(e=>{const r=dec(e);if(!r)return;const o=e.out||{},c=calc(e);
+    lines.push([csvTime(e.t),r.sta??'',r.lta??'',r.co2??'',r.voc??'',r.temp,r.hum,r.pres,o.sp??'',o.slp??'',o.ot?csvTime(o.ot):'',o.at??'',o.wd??'',r3(o.ws),r3(o.wg),o.ze??'',r3(c.meas),r3(c.pred),r3(c.resid),r3(c.st)].join(','))});
+  return lines.join('\n');
+}
 $('csv').addEventListener('click',async()=>{
-  const lines=['time,radon_24h_bq_m3,radon_long_bq_m3,co2_ppm,voc_ppb,temp_c,humidity_pct,pressure_hpa'];
-  log.slice().sort((a,b)=>a.t-b.t).forEach(e=>{try{const r=decode(parse(e.hex));lines.push([new Date(e.t).toLocaleString('sv').replace(' ','T'),r.sta??'',r.lta??'',r.co2??'',r.voc??'',r.temp,r.hum,r.pres].join(','))}catch(x){}});
-  try{await navigator.clipboard.writeText(lines.join('\n'));$('csv').textContent='Copied'}catch(x){$('csv').textContent='Copy blocked'}
+  try{await navigator.clipboard.writeText(csvText());$('csv').textContent='Copied'}catch(x){$('csv').textContent='Copy blocked'}
   setTimeout(()=>$('csv').textContent='Copy as CSV',2000);
 });
+$('dl').addEventListener('click',()=>{
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(new Blob([csvText()],{type:'text/csv'}));
+  a.download='wave-plus-log-'+csvTime(Date.now()).slice(0,10)+'.csv';
+  document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove()},1000);
+});
+function importCSV(text){
+  const all=text.trim().split(/\r?\n/).filter(l=>l.trim());
+  let cols=COLS;
+  if(all.length&&/^time/i.test(all[0]))cols=all.shift().split(',').map(x=>x.trim().toLowerCase());
+  const ix=n=>cols.indexOf(n);
+  const have=new Map(log.map(e=>[e.t,e]));let added=0,bad=0,upd=0;
+  for(const l of all){
+    const v=l.split(',').map(x=>x.trim()),g=n=>{const i=ix(n);return i<0?'':(v[i]??'')};
+    const t=Date.parse(g('time')),temp=g('temp_c'),pres=g('pressure_hpa');
+    if(isNaN(t)||temp===''||pres===''||isNaN(+temp)){bad++;continue}
+    const sp=nv(g('outdoor_station_pressure_hpa')),slp=nv(g('outdoor_sea_level_pressure_hpa'));
+    let out=null;
+    if(sp!=null||slp!=null){out={sp,slp,ot:Date.parse(g('outdoor_obs_time'))||t,ws:nv(g('wind_speed_kmh')),wd:nv(g('wind_dir_deg')),wg:nv(g('wind_gust_kmh')),ze:nv(g('station_elev_m'))};
+      if(ix('outdoor_temp_c')>=0)out.at=nv(g('outdoor_temp_c'))}
+    const ex=have.get(t);
+    if(ex){if(out&&!complete(ex)){ex.out=out;upd++}continue}
+    const e={t,hex:encode({sta:g('radon_24h_bq_m3'),lta:g('radon_long_bq_m3'),co2:g('co2_ppm'),voc:g('voc_ppb'),temp,hum:g('humidity_pct'),pres})};
+    if(out)e.out=out;log.push(e);have.set(t,e);added++;
+  }
+  store();renderLog();renderSummary();
+  $('restS').className=added||upd?'ok':'bad';
+  $('restS').textContent=`Imported ${added} reading${added===1?'':'s'}`+(upd?`, added outdoor data to ${upd}`:'')+(bad?`, skipped ${bad} line${bad===1?'':'s'} that didn\u2019t look right.`:'.')+(added?' Tap Fill missing outdoor data to look up any without it.':'');
+  return added;
+}
+$('restore').addEventListener('click',()=>{if(importCSV($('csvIn').value))$('csvIn').value=''});
+$('csvFile').addEventListener('change',async e=>{const f=e.target.files[0];if(!f)return;importCSV(await f.text());e.target.value=''});
 
-/* Live Bluetooth: only offered when this page is opened directly in a browser that supports it */
+/* ---- Live Bluetooth: only offered when this page is opened directly in a browser that supports it ---- */
 let isTop=false;try{isTop=window.top===window}catch(e){}
 if(isTop&&navigator.bluetooth){$('live').style.display='block'}
 let dev=null,nextAt=0,timer=null,wl=null;
 const EVERY=15*60*1000,AKEY='waveplus-auto-v1',DKEY='waveplus-dev-v1';
 const say=(c,t)=>{$('msg').className=c;$('msg').textContent=t};
-async function pick(all){
+async function choose(all){
   dev=await navigator.bluetooth.requestDevice(all?{acceptAllDevices:true,optionalServices:[SVC]}:{filters:[{manufacturerData:[{companyIdentifier:0x0334}]}],optionalServices:[SVC]});
   try{localStorage.setItem(DKEY,dev.id)}catch(e){}
 }
@@ -239,20 +574,19 @@ async function readOnce(src){
     const ch=await (await srv.getPrimaryService(SVC)).getCharacteristic(CHR);
     const dv=await ch.readValue();
     const b=new Uint8Array(dv.buffer.slice(dv.byteOffset,dv.byteOffset+20));
-    const t=Date.now();show(decode(b),t,src);addHex(hexOf(b),t);
+    decode(b);addHex(hexOf(b),Date.now(),src);
     say('ok',src+' saved to the log.');
   }finally{try{dev.gatt.disconnect()}catch(e){}}
 }
-const errText=e=>e.name==='NotFoundError'?'No monitor picked. Try Show all devices.':'Couldn\u2019t read: '+e.message;
+const errText=e=>e.name==='NotFoundError'&&/cancel/i.test(e.message)?'No monitor picked. Try Show all devices.':'Couldn\u2019t read: '+e.message;
 async function readLive(all){
-  try{if(!dev||all){say('','Choose the monitor in the list (wave at it first)…');await pick(all)}await readOnce('Live reading')}
+  try{if(!dev||all){say('','Choose the monitor in the list (wave at it first)…');await choose(all)}await readOnce('Live reading')}
   catch(e){say('bad',errText(e))}
 }
 $('bt').addEventListener('click',()=>readLive(false));
 $('btAll').addEventListener('click',()=>readLive(true));
-
 function autoStatus(){
-  $('autoS').textContent=$('auto').checked?'On. Next read at '+new Date(nextAt).toLocaleTimeString([], {hour:'numeric',minute:'2-digit'})+'. Keep this page open with the screen on.':'Keep this page open with the screen on. Android pauses pages in the background.';
+  $('autoS').textContent=$('auto').checked?'On. Next read at '+hm(nextAt)+'. Keep this page open; on a phone keep the screen on.':'Keep this page open. On a phone keep the screen on, because Android pauses pages in the background.';
 }
 async function tick(){
   if(!$('auto').checked||Date.now()<nextAt)return;
@@ -270,7 +604,7 @@ function stopAuto(){
 }
 $('auto').addEventListener('change',async e=>{
   if(!e.target.checked){stopAuto();return}
-  try{if(!dev)dev=await known();if(!dev){say('','Choose the monitor in the list (wave at it first)…');await pick(false)}startAuto()}
+  try{if(!dev)dev=await known();if(!dev){say('','Choose the monitor in the list (wave at it first)…');await choose(false)}startAuto()}
   catch(x){e.target.checked=false;autoStatus();say('bad',errText(x))}
 });
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&$('auto').checked){awake();tick()}});
@@ -281,31 +615,138 @@ document.addEventListener('visibilitychange',()=>{if(document.visibilityState===
   if(dev){$('auto').checked=true;startAuto()}else{stopAuto();say('','Auto-read was on. Tap it again to restart.')}
 })();
 
-/* Restore from CSV */
-function encode(r){
-  const b=new Uint8Array(20),d=new DataView(b.buffer),w=(i,v)=>d.setUint16(i,v,true),n=v=>v===''||v==null||isNaN(+v)?65535:Math.round(+v);
-  b[0]=1;b[1]=Math.round(+r.hum*2);w(4,n(r.sta));w(6,n(r.lta));w(8,Math.round(+r.temp*100));w(10,Math.round(+r.pres*50));w(12,n(r.co2));w(14,n(r.voc));
-  return hexOf(b);
+/* ---- Radon focus: chart, events, drivers ---- */
+const HR=3600e3;let RANGE=168,OVL='sp';
+function lb(a,t){let lo=0,hi=a.length;while(lo<hi){const m=(lo+hi)>>1;if(a[m].t<t)lo=m+1;else hi=m}return lo}
+function prep(){
+  const rad=log.map(e=>({t:e.t,r:dec(e)})).filter(x=>x.r&&x.r.sta!=null).map(x=>({t:x.t,sta:x.r.sta,lta:x.r.lta})).sort((a,b)=>a.t-b.t);
+  const out=log.filter(e=>e.out&&(e.out.sp!=null||e.out.at!=null||e.out.ws!=null)).map(e=>({t:e.t,sp:e.out.sp??null,at:e.out.at??null,ws:e.out.ws??null,wg:e.out.wg??null,wd:e.out.wd??null,st:calc(e).st??null})).sort((a,b)=>a.t-b.t);
+  return{rad,out};
 }
-$('restore').addEventListener('click',()=>{
-  const lines=$('csvIn').value.trim().split(/\r?\n/).filter(l=>l&&!/^time/i.test(l));
-  const have=new Set(log.map(e=>e.t));let added=0,bad=0;
-  for(const l of lines){
-    const [time,sta,lta,co2,voc,temp,hum,pres]=l.split(',').map(x=>x.trim());
-    const t=Date.parse(time);
-    if(isNaN(t)||temp===undefined||pres===undefined||isNaN(+temp)){bad++;continue}
-    if(have.has(t))continue;
-    log.push({t,hex:encode({sta,lta,co2,voc,temp,hum,pres})});have.add(t);added++;
+function nearest(out,t,tol){const i=lb(out,t);let b=null;for(const j of [i-1,i]){const p=out[j];if(p&&p.sp!=null&&Math.abs(p.t-t)<=tol&&(!b||Math.abs(p.t-t)<Math.abs(b.t-t)))b=p}return b}
+function drivers(out,t){
+  const w=out.slice(lb(out,t-24*HR),lb(out,t+1));
+  const mean=k=>{const v=w.map(p=>p[k]).filter(v=>v!=null);return v.length?v.reduce((s,x)=>s+x,0)/v.length:null};
+  const a=nearest(out,t,2*HR),b=nearest(out,t-24*HR,2*HR);
+  let sx=0,sy=0,maxW=null;for(const p of w){if(p.ws!=null){maxW=Math.max(maxW??0,p.wg??p.ws);if(p.wd!=null){sx+=p.ws*Math.sin(p.wd*Math.PI/180);sy+=p.ws*Math.cos(p.wd*Math.PI/180)}}}
+  const dir=sx||sy?(Math.atan2(sx,sy)*180/Math.PI+360)%360:null;
+  return{dP:a&&b?a.sp-b.sp:null,at:mean('at'),st:mean('st'),ws:mean('ws'),maxW,dir,n:w.length};
+}
+function findEvents(rad,th){
+  const ev=[];let c=null;
+  for(const p of rad){
+    if(p.sta>=th){if(!c||p.t-c.last>3*HR){c={start:p.t,last:p.t,peak:p.sta,peakT:p.t,end:null};ev.push(c)}else{c.last=p.t;if(p.sta>c.peak){c.peak=p.sta;c.peakT=p.t}}}
+    else if(c){if(p.t-c.last<=3*HR)c.end=p.t;c=null}
   }
-  store();renderLog();
-  $('restS').className=added?'ok':'bad';
-  $('restS').textContent=`Restored ${added} reading${added===1?'':'s'}`+(bad?`, skipped ${bad} line${bad===1?'':'s'} that didn\u2019t look right.`:'.');
-  if(added)$('csvIn').value='';
-});
+  return ev;
+}
+const dur=ms=>{const h=ms/HR;return h<1?Math.round(h*60)+' min':h<48?h.toFixed(h<10?1:0)+' h':(h/24).toFixed(1)+' days'};
+function renderEvents(P){
+  const ev=findEvents(P.rad,S.th??200).reverse(),last=P.rad[P.rad.length-1];
+  const wk=P.rad.filter(p=>p.t>=Date.now()-7*24*HR);
+  $('evNote').textContent=!P.rad.length?'No radon readings yet.':ev.length?`${ev.length} time${ev.length===1?'':'s'} at or above ${S.th??200} Bq/m³ in the log. Weather columns cover the 24 hours before each one started.`:`No readings at or above ${S.th??200} Bq/m³ yet.`;
+  if(!ev.length){$('evWrap').innerHTML='';return}
+  $('evWrap').innerHTML=`<table class="stack"><thead><tr><th>Started</th><th>Lasted</th><th>Peak</th><th>Pressure 24 h before</th><th>Outdoor °C</th><th>Stack Pa</th><th>Wind km/h</th></tr></thead><tbody>${ev.map(e=>{const d=drivers(P.out,e.start),ongoing=!e.end&&last&&last.sta>=(S.th??200)&&last.t===e.last;
+    return `<tr><td>${esc(tstr(e.start))}</td><td>${esc(ongoing?'Ongoing, '+dur(e.last-e.start):e.end?dur(e.end-e.start):'about '+dur(e.last-e.start))}</td><td class="bad">${esc(e.peak)}</td><td>${esc(d.dP==null?'–':(d.dP>=0?'Rose ':'Fell ')+Math.abs(d.dP).toFixed(1)+' hPa')}</td><td>${esc(fx(d.at))}</td><td>${esc(fx(d.st,1))}</td><td>${esc(d.ws==null?'–':Math.round(d.ws)+' avg, '+Math.round(d.maxW)+' max'+(d.dir!=null?', from '+compass(d.dir):''))}</td></tr>`}).join('')}</tbody></table>`;
+}
+function pearson(a,b){const n=a.length;if(n<10)return null;const ma=a.reduce((s,x)=>s+x,0)/n,mb=b.reduce((s,x)=>s+x,0)/n;let sab=0,saa=0,sbb=0;for(let i=0;i<n;i++){const x=a[i]-ma,y=b[i]-mb;sab+=x*y;saa+=x*x;sbb+=y*y}return saa&&sbb?sab/Math.sqrt(saa*sbb):null}
+function renderCorr(P){
+  const D=[['dP','Pressure change over 24 h'],['at','Outdoor temperature'],['st','Stack effect'],['ws','Wind speed']],L=[0,6,12,24];
+  const cache=new Map();const drv=t=>{if(!cache.has(t))cache.set(t,drivers(P.out,t));return cache.get(t)};
+  let maxN=0;
+  const rows=D.map(([k,name])=>`<tr><td>${name}</td>${L.map(l=>{const a=[],b=[];for(const p of P.rad){const d=drv(p.t-l*HR);if(d[k]!=null){a.push(p.sta);b.push(d[k])}}maxN=Math.max(maxN,a.length);const r=pearson(a,b);
+    const c=r==null?'':Math.abs(r)>=.5?'bad':Math.abs(r)>=.3?'warn':'';return `<td class="r ${c}" title="${a.length} readings">${r==null?'–':(r>=0?'+':'')+r.toFixed(2)}</td>`}).join('')}</tr>`).join('');
+  $('corrWrap').innerHTML=`<table><thead><tr><th>Driver</th>${L.map(l=>`<th>${l?l+' h later':'Same time'}</th>`).join('')}</tr></thead><tbody>${rows}</tbody></table>`;
+  $('corrNote').textContent=maxN<10?'Needs at least 10 readings with outdoor data; a few days of auto-reads will fill it in.':'A negative value for pressure change means radon tends to be higher after pressure falls. "Later" means radon measured that many hours after the weather window, which helps with the 24-hour averaging delay. Correlation is a hint, not proof.';
+}
+function renderChart(P){
+  const svg=$('chart'),W=svg.clientWidth||700,H=svg.clientHeight||320,m={l:44,r:OVL==='none'?12:52,t:12,b:28};
+  const now=Date.now(),from=RANGE?now-RANGE*HR:-Infinity,th=S.th??200;
+  const rad=P.rad.filter(p=>p.t>=from);
+  $('trendT').textContent=rad.length?`Radon over time, peak ${Math.max(...rad.map(p=>p.sta))} Bq/m³`:'Radon over time';
+  if(rad.length<2){svg.innerHTML=`<text x="${W/2}" y="${H/2}" text-anchor="middle">Needs at least two readings in this range</text>`;$('key').innerHTML='';return}
+  const t0=rad[0].t,t1=Math.max(rad[rad.length-1].t,t0+HR),pw=W-m.l-m.r,ph=H-m.t-m.b;
+  const x=t=>m.l+(t-t0)/(t1-t0)*pw;
+  const top=Math.max(th*1.15,...rad.map(p=>Math.max(p.sta,p.lta??0)))*1.05;
+  const step=[10,20,25,50,100,200,250,500,1000].find(s=>top/s<=5)||1000;
+  const y=v=>m.t+ph-(v/top)*ph;
+  const path=(pts,f)=>{let d='',prev=null;for(const p of pts){const v=f(p);if(v==null){prev=null;continue}d+=(prev&&p.t-prev.t<=3*HR?'L':'M')+x(p.t).toFixed(1)+' '+y(v).toFixed(1);prev=p}return d};
+  let g='';
+  for(let v=0;v<=top;v+=step)g+=`<line x1="${m.l}" x2="${W-m.r}" y1="${y(v)}" y2="${y(v)}" stroke="var(--line)"/><text x="${m.l-6}" y="${y(v)+4}" text-anchor="end">${v}</text>`;
+  for(const e of findEvents(rad,th)){const a=x(e.start),b=x(e.end??e.last);g+=`<rect x="${a}" y="${m.t}" width="${Math.max(3,b-a)}" height="${ph}" fill="var(--red)" opacity=".13"/>`}
+  g+=`<line x1="${m.l}" x2="${W-m.r}" y1="${y(th)}" y2="${y(th)}" stroke="var(--red)" stroke-dasharray="6 4"/><text x="${W-m.r-4}" y="${y(th)-5}" text-anchor="end" style="fill:var(--red)">${th}</text>`;
+  const n=Math.max(2,Math.min(6,Math.floor(pw/110)));
+  for(let i=0;i<=n;i++){const t=t0+(t1-t0)*i/n,d=new Date(t),lab=(t1-t0)>3*24*HR?d.toLocaleDateString([], {month:'short',day:'numeric'}):d.toLocaleString([], {weekday:'short',hour:'numeric'});g+=`<text x="${x(t)}" y="${H-8}" text-anchor="${i===0?'start':i===n?'end':'middle'}">${esc(lab)}</text>`}
+  let key=`<span><i style="background:var(--ink)"></i>Short-term (24 h) average</span><span><i style="background:var(--mute);height:2px"></i>Long-term average</span><span><i style="background:var(--red);opacity:.4;height:10px"></i>At or above ${th}</span>`;
+  if(OVL!=='none'){
+    const O=P.out.filter(p=>p.t>=t0-HR&&p.t<=t1+HR&&p[OVL]!=null);
+    if(O.length>1){
+      let lo=Math.min(...O.map(p=>p[OVL])),hi=Math.max(...O.map(p=>p[OVL]));const pad=(hi-lo)*.1||1;lo-=pad;hi+=pad;
+      const yo=v=>m.t+ph-(v-lo)/(hi-lo)*ph,col='var(--ov)';
+      let d='',prev=null;for(const p of O){d+=(prev&&p.t-prev.t<=3*HR?'L':'M')+x(Math.min(Math.max(p.t,t0),t1)).toFixed(1)+' '+yo(p[OVL]).toFixed(1);prev=p}
+      g+=`<path d="${d}" fill="none" stroke="${col}" stroke-width="2"/>`;
+      for(let i=0;i<=4;i++){const v=lo+(hi-lo)*i/4;g+=`<text x="${W-m.r+6}" y="${yo(v)+4}" style="fill:${col}">${OVL==='sp'?v.toFixed(0):v.toFixed(OVL==='at'?0:0)}</text>`}
+      key+=`<span><i style="background:${col}"></i>${{sp:'Outdoor station pressure, hPa',at:'Outdoor temperature, °C',ws:'Wind speed, km/h'}[OVL]} (right scale)</span>`;
+    }else key+='<span>No outdoor data in this range yet</span>';
+  }
+  g+=`<path d="${path(rad,p=>p.lta)}" fill="none" stroke="var(--mute)" stroke-width="1.5" stroke-dasharray="4 3"/><path d="${path(rad,p=>p.sta)}" fill="none" stroke="var(--ink)" stroke-width="2.5"/>`;
+  svg.innerHTML=g;$('key').innerHTML=key;
+}
+function renderRadon(){const P=prep();renderChart(P);renderEvents(P);renderCorr(P)}
+const chartRO=new ResizeObserver(()=>renderChart(prep()));chartRO.observe($('chart'));
+$('range').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;RANGE=+b.dataset.r;for(const x of $('range').children)x.setAttribute('aria-pressed',x===b);renderChart(prep())});
+$('ovl').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;OVL=b.dataset.o;for(const x of $('ovl').children)x.setAttribute('aria-pressed',x===b);renderChart(prep())});
 
+/* ---- OneDrive sync: desktop writes a CSV in the OneDrive folder; phone shares a CSV to OneDrive ---- */
+var syncH=null,syncT=null,syncDirty=false;
+const DESK='showSaveFilePicker' in window;
+const sS=(c,t)=>{$('syncS').className=c;$('syncS').textContent=t};
+function idb(){return new Promise((ok,no)=>{const r=indexedDB.open('waveplus',1);r.onupgradeneeded=()=>r.result.createObjectStore('kv');r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)})}
+async function kv(k,v){const db=await idb();return new Promise((ok,no)=>{const tx=db.transaction('kv',v===undefined?'readonly':'readwrite'),st=tx.objectStore('kv'),q=v===undefined?st.get(k):st.put(v,k);q.onsuccess=()=>ok(q.result);q.onerror=()=>no(q.error)})}
+function scheduleSync(){if(!DESK||!syncH)return;syncDirty=true;clearTimeout(syncT);syncT=setTimeout(writeSync,2500)}
+async function canWrite(ask){if(!syncH)return false;const o={mode:'readwrite'};if(await syncH.queryPermission(o)==='granted')return true;return ask?await syncH.requestPermission(o)==='granted':false}
+async function writeSync(){
+  if(!syncH)return;
+  try{
+    if(!await canWrite(false)){$('syncRe').hidden=false;sS('warn','Sync paused. Click Reconnect sync file to resume writing to '+syncH.name+'.');return}
+    const w=await syncH.createWritable();await w.write(csvText());await w.close();
+    syncDirty=false;$('syncRe').hidden=true;sS('ok','Synced to '+syncH.name+' at '+hm(Date.now())+'.');
+  }catch(e){sS('bad','Couldn\u2019t write '+syncH.name+': '+e.message)}
+}
+async function setHandle(h){syncH=h;try{await kv('syncFile',h)}catch(e){}$('syncNew').textContent='Change sync file'}
+$('syncNew').addEventListener('click',async()=>{
+  try{const h=await showSaveFilePicker({suggestedName:'wave-plus-log.csv',types:[{description:'CSV',accept:{'text/csv':['.csv']}}]});await setHandle(h);await writeSync()}
+  catch(e){if(e.name!=='AbortError')sS('bad',e.message)}
+});
+$('syncOld').addEventListener('click',async()=>{
+  try{const [h]=await showOpenFilePicker({types:[{description:'CSV',accept:{'text/csv':['.csv']}}]});
+    if(await h.requestPermission({mode:'readwrite'})!=='granted'){sS('bad','Write access wasn\u2019t allowed.');return}
+    const n=importCSV(await (await h.getFile()).text());await setHandle(h);await writeSync();
+    sS('ok',`Linked ${h.name}. Merged ${n} reading${n===1?'':'s'} from it and wrote the combined log back.`)}
+  catch(e){if(e.name!=='AbortError')sS('bad',e.message)}
+});
+$('syncRe').addEventListener('click',async()=>{try{if(await canWrite(true))await writeSync()}catch(e){sS('bad',e.message)}});
+$('addPhone').addEventListener('click',()=>$('phoneFile').click());
+$('phoneFile').addEventListener('change',async e=>{
+  let n=0,files=[...e.target.files];for(const f of files)n+=importCSV(await f.text());e.target.value='';
+  if(!files.length)return;
+  sS('ok',`Added ${n} new reading${n===1?'':'s'} from ${files.length} phone file${files.length===1?'':'s'}`+(syncH?'. Updating the sync file\u2026':'. Create or link a sync file to save the combined log to OneDrive.'));
+  if(n){const todo=log.filter(x=>!complete(x));if(todo.length)$('fill').click()}
+});
+$('sharePhone').addEventListener('click',async()=>{
+  const name='wave-plus-phone-'+csvTime(Date.now()).slice(0,16).replace(':','')+'.csv',f=new File([csvText()],name,{type:'text/csv'});
+  try{
+    if(navigator.canShare&&navigator.canShare({files:[f]})){await navigator.share({files:[f],title:'Wave Plus readings'});sS('ok','Shared '+name+'. On the desktop, click Add phone CSV data and pick it from your OneDrive folder.');return}
+  }catch(e){if(e.name==='AbortError')return}
+  $('dl').click();sS('ok','Downloaded the CSV. Upload it to OneDrive, then use Add phone CSV data on the desktop.');
+});
+if(DESK){$('syncDesk').hidden=false;(async()=>{try{const h=await kv('syncFile');if(h){syncH=h;$('syncNew').textContent='Change sync file';if(await canWrite(false))sS('ok','Syncing to '+h.name+'.');else{$('syncRe').hidden=false;sS('warn','Click Reconnect sync file to resume syncing to '+h.name+'.')}}else sS('','No sync file yet.')}catch(e){}})()}
+else $('syncPhone').hidden=false;
+
+loadSettings();
 const latest=log.slice().sort((a,b)=>b.t-a.t)[0];
-if(latest){try{show(decode(parse(latest.hex)),latest.t,'Last saved reading')}catch(e){}}
-renderLog();
+if(latest)showEntry(latest,'Last saved reading');else show({sta:null,lta:null,co2:null,voc:null,hum:null,temp:null,pres:null},Date.now(),'No readings yet',null);
+renderLog();renderSummary();
 }
 </script>
 <script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
