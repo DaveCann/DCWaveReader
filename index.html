@@ -209,6 +209,31 @@ summary{font-weight:600;cursor:pointer;min-height:32px}
   </div>
 </section>
 
+<style>
+.diag ul{list-style:none;padding:0;margin:12px 0 0}
+.diag li{display:grid;grid-template-columns:26px minmax(0,1fr);gap:8px;padding:9px 0;border-bottom:1px solid var(--line)}
+.diag .ic{font-family:"Inter Tight";font-weight:700;font-size:18px;line-height:1.3}
+.diag li b{font-weight:600}
+.diag li span.d{display:block;color:var(--mute);font-size:14px}
+.hl{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin-top:6px}
+.hl div{background:var(--bg);border-radius:10px;padding:12px}
+.hl b{display:block;font-family:"Inter Tight";font-size:28px;line-height:1.1}
+.hl span{font-size:14px;color:var(--mute)}
+</style>
+<section class="sync diag">
+  <div>
+    <h2>Diagnostics</h2>
+    <p class="note" style="margin:0 0 10px">Checks each link in the chain: Bluetooth, the monitor, signal, connection, sync and weather data. Takes about 30 seconds. Disconnect your phone from the monitor first.</p>
+    <div class="row"><button id="dgRun">Run check</button><button id="dgCopy" class="alt">Copy report</button></div>
+    <ul id="dgList"></ul>
+  </div>
+  <div>
+    <h2>Last 24 hours</h2>
+    <div class="hl" id="hlCards"></div>
+    <p class="note" id="hlGaps"></p>
+  </div>
+</section>
+
 <details class="pcal" style="margin-top:24px"><summary style="font-weight:600;min-height:44px;display:flex;align-items:center">Pressure calibration: elevation offset and sensor bias</summary>
 <section class="press" style="margin-top:8px">
   <div>
@@ -637,16 +662,16 @@ $('btAll').addEventListener('click',()=>readLive(true));
 function autoStatus(){
   $('autoS').textContent=$('auto').checked?'On. Next read at '+hm(nextAt)+'. Keep this page open; on a phone keep the screen on.':'Keep this page open. On a phone keep the screen on, because Android pauses pages in the background.';
 }
-const VERSION='2026-12-30g',AHKEY='waveplus-autolog-v1';
-let AH=[],fails=0,slot=0,lastTick=0;try{AH=JSON.parse(localStorage.getItem(AHKEY)||'[]')}catch(e){}
+const VERSION='2026-12-30h',AHKEY='waveplus-autolog-v1';
+let AH=[],fails=0,slot=0,lastTick=0,diagBusy=false;try{AH=JSON.parse(localStorage.getItem(AHKEY)||'[]')}catch(e){}
 function renderAH(){$('ah').innerHTML=AH.length?AH.slice().reverse().map(h=>`<li class="${h.ok===false?'bad':''}">${esc(tstr(h.t))}: ${esc(h.msg)}</li>`).join(''):'<li>No auto-read activity yet.</li>'}
 function hist(ok,msg){AH.push({t:Date.now(),ok,msg});if(AH.length>200)AH=AH.slice(-200);try{localStorage.setItem(AHKEY,JSON.stringify(AH))}catch(e){}renderAH()}
-async function ghStatus(state,msg){ /* writes status-desktop.json / status-phone.json to the data repo when something goes wrong or recovers */
+async function ghStatus(state,msg,extra){ /* writes status-desktop.json / status-phone.json to the data repo when something goes wrong or recovers */
   if(!GH.repo||!GH.token)return;
   try{
     const device=('showSaveFilePicker' in window)?'desktop':'phone',path='status-'+device+'.json';
     let sha=null;const r=await gh('GET',null,false,path);if(r.ok)sha=(await r.json()).sha;
-    const body={device,state,message:msg,time:new Date().toISOString(),local_time:new Date().toLocaleString(),version:VERSION,browser:navigator.userAgent,recent:AH.slice(-40).map(h=>({time:new Date(h.t).toLocaleString(),ok:h.ok,msg:h.msg}))};
+    const body={device,state,message:msg,time:new Date().toISOString(),local_time:new Date().toLocaleString(),version:VERSION,browser:navigator.userAgent,recent:AH.slice(-40).map(h=>({time:new Date(h.t).toLocaleString(),ok:h.ok,msg:h.msg})),...(extra||{})};
     await gh('PUT',{message:`Status ${device}: ${state}`,content:b64e(JSON.stringify(body,null,1)),...(sha?{sha}:{})},false,path);
   }catch(e){}
 }
@@ -654,6 +679,7 @@ async function tick(){
   const now=Date.now();
   if(lastTick&&now-lastTick>5*60e3&&$('auto').checked){const m=`Page was paused for ${Math.round((now-lastTick)/60e3)} min (PC asleep, or Chrome froze or discarded the tab)`;hist(false,m);ghStatus('paused',m)}
   lastTick=now;
+  if(diagBusy)return;
   if(!$('auto').checked||now<nextAt)return;
   if(!fails)slot=now;
   nextAt=now+EVERY;autoStatus();
@@ -771,7 +797,7 @@ function renderChart(P){
   g+=`<path d="${path(rad,p=>p.lta)}" fill="none" stroke="var(--mute)" stroke-width="1.5" stroke-dasharray="4 3"/><path d="${path(rad,p=>p.sta)}" fill="none" stroke="var(--ink)" stroke-width="2.5"/>`;
   svg.innerHTML=g;$('key').innerHTML=key;
 }
-function renderRadon(){const P=prep();renderChart(P);renderEvents(P);renderCorr(P)}
+function renderRadon(){const P=prep();renderChart(P);renderEvents(P);renderCorr(P);if(document.getElementById('hlCards')&&typeof health==='function')try{renderHealth()}catch(e){}}
 const chartRO=new ResizeObserver(()=>renderChart(prep()));chartRO.observe($('chart'));
 $('range').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;RANGE=+b.dataset.r;for(const x of $('range').children)x.setAttribute('aria-pressed',x===b);renderChart(prep())});
 $('ovl').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;OVL=b.dataset.o;for(const x of $('ovl').children)x.setAttribute('aria-pressed',x===b);renderChart(prep())});
@@ -870,7 +896,95 @@ function dedupeLog(){
   return n;
 }
 const dupes=dedupeLog();
-$('ver').textContent=VERSION;renderAH();
+/* ---- Diagnostics ---- */
+const DG=[];
+const ICON={ok:['✓','ok'],warn:['!','warn'],bad:['✕','bad'],run:['…','']};
+function renderDG(){$('dgList').innerHTML=DG.map(d=>{const [i,c]=ICON[d.s]||ICON.run;return `<li><span class="ic ${c}">${i}</span><span><b>${esc(d.t)}</b><span class="d">${esc(d.d)}</span></span></li>`}).join('')}
+const dg=(s,t,d)=>{DG.push({s,t,d});renderDG()};
+const dgSet=(s,d)=>{const x=DG[DG.length-1];x.s=s;x.d=d;renderDG()};
+async function testRead(){
+  let last;
+  for(let i=0;i<4;i++){
+    try{
+      const srv=await dev.gatt.connect();await sleep(400);
+      if(!dev.gatt.connected)throw new Error('Connection dropped right after connecting');
+      let svc;try{svc=await srv.getPrimaryService(SVC)}catch(e){if(e.name==='NotFoundError')return{wrong:true,i};throw e}
+      const dv=await (await svc.getCharacteristic(CHR)).readValue();
+      const r=decode(new Uint8Array(dv.buffer.slice(dv.byteOffset,dv.byteOffset+20)));
+      try{dev.gatt.disconnect()}catch(e){}
+      return{r,i};
+    }catch(e){last=e;try{dev.gatt.disconnect()}catch(x){}await sleep(1500)}
+  }
+  throw last;
+}
+async function runDiag(){
+  DG.length=0;renderDG();$('dgRun').disabled=true;diagBusy=true;
+  try{
+    const bt=navigator.bluetooth;
+    if(!bt||!isTop){dg('bad','Web Bluetooth',!bt?'This browser can\u2019t use Bluetooth. Use Chrome or Edge on Windows or Android.':'Bluetooth only works when the page is opened directly at its own address, not inside another app.')}
+    else{
+      dg('ok','Web Bluetooth','Supported in this browser.');
+      let av=null;try{av=await bt.getAvailability()}catch(e){}
+      dg(av===false?'bad':av?'ok':'warn','Bluetooth adapter',av===false?'Chrome sees no working Bluetooth adapter. Turn Bluetooth on in Windows, or turn it off and on.':av?'Available and turned on.':'Couldn\u2019t check.');
+      dg(bt.getDevices?'ok':'warn','Auto-resume after reload',bt.getDevices?'On: Chrome remembers the monitor between page loads.':'Off: in chrome://flags turn on "Web Bluetooth new permissions backend", or auto-read stops after every reload.');
+      if(!dev){try{dev=await known()}catch(e){}}
+      if(!dev)dg('warn','Monitor','No monitor chosen on this device yet. Tap Connect and read, pick the one ending in 82:98, then run the check again.');
+      else{
+        dg('ok','Monitor',`Using "${dev.name||'unnamed device'}". If Chrome\u2019s device list ever shows it as "Paired", remove it in Windows Settings \u2192 Bluetooth & other devices; pairing causes dropouts.`);
+        if(dev.watchAdvertisements){
+          dg('run','Signal','Listening for 15 seconds\u2026');
+          const r=await hear(15000);
+          if(r==null)dgSet('bad','Didn\u2019t hear the monitor in 15 s. It may be out of range, asleep (wave at it), or connected to another device such as your phone.');
+          else dgSet(r>=-80?'ok':r>=-90?'warn':'bad',`${r} dBm: ${r>=-70?'strong':r>=-80?'good':r>=-90?'weak, may drop out':'very weak, expect failures'}.`);
+        }else dg('warn','Signal','Can\u2019t measure in this browser. Turn on "Experimental Web Platform features" in chrome://flags to see signal strength.');
+        dg('run','Connection test','Connecting\u2026');
+        const t0=performance.now();
+        try{
+          const x=await testRead(),sec=((performance.now()-t0)/1000).toFixed(1);
+          if(x.wrong)dgSet('bad','Connected, but that device isn\u2019t the Wave Plus. Pick the monitor again (the one ending in 82:98).');
+          else dgSet(x.i?'warn':'ok',`Read radon ${x.r.sta??'–'} Bq/m³ in ${sec} s`+(x.i?`, but only on attempt ${x.i+1} of 4. The connection is flaky; check the monitor isn\u2019t paired in Windows and nothing else is connected to it.`:' on the first attempt.'));
+        }catch(e){dgSet('bad',errText(e))}
+      }
+    }
+    if(GH.repo&&GH.token){
+      dg('run','Sync','Checking GitHub\u2026');
+      try{const {text}=await ghRead();dgSet('ok',`Token works; the shared CSV has ${Math.max(0,text.trim().split(/\n/).length-1)} readings.`)}catch(e){dgSet('bad',e.message)}
+    }else dg('warn','Sync','Not set up on this device: enter the data repository and token in Sync between devices.');
+    dg('run','Weather data','Checking Environment Canada\u2026');
+    try{const o=await fetchSwob(Date.now());dgSet(o&&o.sp!=null?'ok':'warn',o&&o.sp!=null?`Sydney airport observation from ${hm(o.ot)}: ${fx(o.sp)} hPa, ${fx(o.at)} °C.`:'Reached Environment Canada, but no observation in the last 75 minutes yet.')}
+    catch(e){dgSet('bad','Couldn\u2019t reach Environment Canada: '+e.message)}
+    const lastOk=log.length?Math.max(...log.map(e=>e.t)):null;
+    dg($('auto').checked?(lastOk&&Date.now()-lastOk<35*60e3?'ok':'warn'):'warn','Auto-read',$('auto').checked?`On. Last reading ${lastOk?tstr(lastOk):'never'}; next at ${hm(nextAt)}.`+(fails?` ${fails} failed attempt${fails>1?'s':''} in a row.`:''):'Off on this device.');
+    dg('ok','Page version',VERSION);
+  }finally{
+    diagBusy=false;$('dgRun').disabled=false;
+    const bad=DG.filter(d=>d.s==='bad').length,warn=DG.filter(d=>d.s==='warn').length;
+    ghStatus('diagnostic',bad?`${bad} problem${bad>1?'s':''} found`:warn?`${warn} warning${warn>1?'s':''}`:'All checks passed',{diagnostics:DG.map(d=>({result:d.s,check:d.t,detail:d.d})),last_24h:health()});
+  }
+}
+function health(){
+  const now=Date.now(),from=now-24*3600e3,ts=log.map(e=>e.t).filter(t=>t>=from).sort((a,b)=>a-b);
+  const gaps=[];let prev=from;
+  for(const t of ts){if(t-prev>35*60e3&&prev!==from)gaps.push([prev,t]);prev=t}
+  if(ts.length&&now-ts[ts.length-1]>35*60e3)gaps.push([ts[ts.length-1],now]);
+  const fl=AH.filter(h=>h.t>=from&&h.ok===false);
+  return{readings:ts.length,gaps:gaps.map(([a,b])=>({from:new Date(a).toLocaleString(),to:new Date(b).toLocaleString(),minutes:Math.round((b-a)/60e3)})),failures:fl.filter(h=>!/paused/i.test(h.msg)).length,pauses:fl.filter(h=>/paused/i.test(h.msg)).length};
+}
+function renderHealth(){
+  const h=health(),miss=h.gaps.reduce((s,g)=>s+g.minutes,0);
+  $('hlCards').innerHTML=[[h.readings,'readings saved'],[h.gaps.length,'gaps over 35 min'],[h.failures,'failed attempts here'],[h.pauses,'page pauses here']].map(([v,l])=>`<div><b class="${l.startsWith('readings')?'':v?'warn':'ok'}">${v}</b><span>${l}</span></div>`).join('');
+  $('hlGaps').textContent=h.gaps.length?'Gaps: '+h.gaps.slice(-6).map(g=>`${g.from.replace(/:\d\d(?=\s|$)/,'')} for ${g.minutes>=90?(g.minutes/60).toFixed(1)+' h':g.minutes+' min'}`).join('; ')+(miss?`. About ${Math.round(miss/15)} readings missed.`:''):'No gaps over 35 minutes in the last 24 hours.';
+}
+$('dgRun').addEventListener('click',runDiag);
+$('dgCopy').addEventListener('click',async()=>{
+  const h=health();
+  const txt=[`Wave Plus reader diagnostics, ${new Date().toLocaleString()}, version ${VERSION}`,...DG.map(d=>`[${d.s}] ${d.t}: ${d.d}`),`Last 24 h: ${h.readings} readings, ${h.gaps.length} gaps, ${h.failures} failures, ${h.pauses} pauses`,...h.gaps.map(g=>`  gap ${g.from} to ${g.to} (${g.minutes} min)`),'Recent auto-read history:',...AH.slice(-15).map(x=>`  ${tstr(x.t)} ${x.msg}`)].join('\n');
+  try{await navigator.clipboard.writeText(txt);$('dgCopy').textContent='Copied'}catch(e){$('dgCopy').textContent='Copy blocked'}
+  setTimeout(()=>$('dgCopy').textContent='Copy report',2000);
+});
+setInterval(renderHealth,60e3);
+
+$('ver').textContent=VERSION;renderAH();renderHealth();
 async function checkVersion(){
   try{const t=await (await fetch(location.pathname+'?vc='+Date.now(),{cache:'no-store'})).text(),m=t.match(/const VERSION='([^']+)'/);
     if(m&&m[1]!==VERSION){
