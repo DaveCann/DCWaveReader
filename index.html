@@ -178,27 +178,33 @@ summary{font-weight:600;cursor:pointer;min-height:32px}
 .sum span{font-size:14px;color:var(--mute)}
 </style>
 <style>
-.sync{margin-top:24px;background:var(--panel);border-radius:14px;padding:20px}
+.sync{margin-top:24px;background:var(--panel);border-radius:14px;padding:20px;display:grid;grid-template-columns:minmax(0,3fr) minmax(0,2fr);gap:20px}
+@media(max-width:760px){.sync{grid-template-columns:minmax(0,1fr)}}
 .sync h2{font-size:24px;margin-bottom:6px}
-#syncS{font-weight:500;margin:10px 0 0}
+.sync .fields{grid-template-columns:minmax(0,1fr)}
+#syncS,#fileS{font-weight:500;margin:10px 0 0}
 </style>
 <section class="sync">
-  <h2>OneDrive sync</h2>
-  <div id="syncDesk" hidden>
-    <p class="note" style="margin:0 0 10px">Pick a CSV inside your OneDrive folder once. The page rewrites it after every change, and OneDrive syncs it.</p>
-    <div class="row">
-      <button id="syncNew">Create sync file</button>
-      <button id="syncOld" class="alt">Use existing sync file</button>
-      <button id="syncRe" hidden>Reconnect sync file</button>
-      <button id="addPhone" class="alt">Add phone CSV data</button>
+  <div>
+    <h2>Sync between devices</h2>
+    <p class="note" style="margin:0 0 10px">Every device merges its readings into one CSV in your private GitHub repository. Readings are matched by time, so nothing is duplicated.</p>
+    <div class="fields">
+      <div><label for="ghRepo">Private data repository (owner/name)</label><input id="ghRepo" autocomplete="off" spellcheck="false" placeholder="yourname/DcWaveData"></div>
+      <div><label for="ghToken">GitHub access token (saved on this device only)</label><input id="ghToken" type="password" autocomplete="off" spellcheck="false" placeholder="github_pat_…"></div>
     </div>
-    <input type="file" id="phoneFile" accept=".csv,text/csv,text/plain" multiple hidden>
+    <label class="auto"><input type="checkbox" id="ghAuto" checked> Sync automatically when the page opens and after new readings</label>
+    <div class="row"><button id="ghSync">Sync now</button><button id="ghForget" class="alt">Forget token</button></div>
+    <p id="syncS"></p>
   </div>
-  <div id="syncPhone" hidden>
-    <p class="note" style="margin:0 0 10px">Saves this phone's log as a CSV. Choose OneDrive in the share list, then use Add phone CSV data on the desktop to merge it.</p>
-    <div class="row"><button id="sharePhone">Save CSV to OneDrive</button></div>
+  <div id="syncDesk" hidden>
+    <h2>Copy to a file</h2>
+    <p class="note" style="margin:0 0 10px">Optional, desktop only: also keep a CSV in a folder such as OneDrive. It is rewritten after every change.</p>
+    <div class="row">
+      <button id="syncNew" class="alt">Choose file</button>
+      <button id="syncRe" hidden>Reconnect file</button>
+    </div>
+    <p id="fileS"></p>
   </div>
-  <p id="syncS"></p>
 </section>
 
 <details class="pcal" style="margin-top:24px"><summary style="font-weight:600;min-height:44px;display:flex;align-items:center">Pressure calibration: elevation offset and sensor bias</summary>
@@ -239,7 +245,7 @@ footer{margin-top:20px;color:var(--mute);font-size:14px}
     <div class="row" style="margin:0"><button id="dl">Download CSV</button><button id="csv" class="alt">Copy as CSV</button><button id="fill" class="alt">Fill missing outdoor data</button></div>
   </header>
   <div class="scroll" id="logWrap"></div>
-  <p id="logS" style="color:var(--mute);font-size:14px;margin:8px 0 0">The log is kept in this browser on this device. Use OneDrive sync below, or download the CSV now and then, to keep it safe.</p>
+  <p id="logS" style="color:var(--mute);font-size:14px;margin:8px 0 0">The log is kept in this browser on this device. Turn on sync below, or download the CSV now and then, to keep it safe.</p>
   <details>
     <summary>Import a CSV (from your phone or a backup)</summary>
     <label for="csvFile" style="display:block;color:var(--mute);margin:8px 0 6px">Choose a CSV file made with Download CSV or Copy as CSV</label>
@@ -266,7 +272,8 @@ const $=id=>document.getElementById(id);
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 let log=[],cur=null;
 try{log=JSON.parse(localStorage.getItem(KEY)||'null')||[]}catch(e){log=[]}
-const store=()=>{try{localStorage.setItem(KEY,JSON.stringify(log))}catch(e){}scheduleSync()};
+const storeLocal=()=>{try{localStorage.setItem(KEY,JSON.stringify(log))}catch(e){}};
+const store=()=>{storeLocal();scheduleSync()};
 const pending=new Set(),outErr={};
 
 /* ---- Settings ---- */
@@ -524,7 +531,7 @@ $('dl').addEventListener('click',()=>{
   a.download='wave-plus-log-'+csvTime(Date.now()).slice(0,10)+'.csv';
   document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove()},1000);
 });
-function importCSV(text){
+function mergeCSV(text){
   const all=text.trim().split(/\r?\n/).filter(l=>l.trim());
   let cols=COLS;
   if(all.length&&/^time/i.test(all[0]))cols=all.shift().split(',').map(x=>x.trim().toLowerCase());
@@ -543,6 +550,10 @@ function importCSV(text){
     const e={t,hex:encode({sta:g('radon_24h_bq_m3'),lta:g('radon_long_bq_m3'),co2:g('co2_ppm'),voc:g('voc_ppb'),temp,hum:g('humidity_pct'),pres})};
     if(out)e.out=out;log.push(e);have.set(t,e);added++;
   }
+  return{added,upd,bad};
+}
+function importCSV(text){
+  const {added,upd,bad}=mergeCSV(text);
   store();renderLog();renderSummary();
   $('restS').className=added||upd?'ok':'bad';
   $('restS').textContent=`Imported ${added} reading${added===1?'':'s'}`+(upd?`, added outdoor data to ${upd}`:'')+(bad?`, skipped ${bad} line${bad===1?'':'s'} that didn\u2019t look right.`:'.')+(added?' Tap Fill missing outdoor data to look up any without it.':'');
@@ -697,51 +708,90 @@ const chartRO=new ResizeObserver(()=>renderChart(prep()));chartRO.observe($('cha
 $('range').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;RANGE=+b.dataset.r;for(const x of $('range').children)x.setAttribute('aria-pressed',x===b);renderChart(prep())});
 $('ovl').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;OVL=b.dataset.o;for(const x of $('ovl').children)x.setAttribute('aria-pressed',x===b);renderChart(prep())});
 
-/* ---- OneDrive sync: desktop writes a CSV in the OneDrive folder; phone shares a CSV to OneDrive ---- */
-var syncH=null,syncT=null,syncDirty=false;
-const DESK='showSaveFilePicker' in window;
+/* ---- Sync through a private GitHub repository ---- */
+var GH={repo:'',token:'',auto:true},ghBusy=false,ghAgain=false,ghT=null;
+try{Object.assign(GH,JSON.parse(localStorage.getItem('waveplus-gh-v1')||'{}'))}catch(e){}
+const ghSave=()=>{try{localStorage.setItem('waveplus-gh-v1',JSON.stringify(GH))}catch(e){}};
+const GH_PATH='wave-plus-log.csv';
 const sS=(c,t)=>{$('syncS').className=c;$('syncS').textContent=t};
+const b64e=s=>{const b=new TextEncoder().encode(s);let o='';for(let i=0;i<b.length;i+=32768)o+=String.fromCharCode.apply(null,b.subarray(i,i+32768));return btoa(o)};
+const b64d=s=>new TextDecoder().decode(Uint8Array.from(atob(s.replace(/\s/g,'')),c=>c.charCodeAt(0)));
+function ghURL(){const r=GH.repo.trim().replace(/^https?:\/\/github\.com\//,'').replace(/\.git$/,'').replace(/\/$/,'');if(!/^[\w.-]+\/[\w.-]+$/.test(r))throw new Error('Enter the repository as owner/name.');return 'https://api.github.com/repos/'+r+'/contents/'+GH_PATH}
+async function gh(method,body,raw){
+  const r=await fetch(ghURL()+(method==='GET'?'?t='+Date.now():''),{method,cache:'no-store',headers:{Authorization:'Bearer '+GH.token.trim(),Accept:raw?'application/vnd.github.raw+json':'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28'},body:body?JSON.stringify(body):undefined});
+  return r;
+}
+async function ghRead(){
+  const r=await gh('GET');
+  if(r.status===404)return{text:'',sha:null};
+  if(r.status===401)throw new Error('GitHub rejected the token. It may have expired or been mistyped.');
+  if(r.status===403)throw new Error('The token can\u2019t read this repository. Check it has Contents access to it.');
+  if(!r.ok)throw new Error('GitHub answered '+r.status);
+  const j=await r.json();
+  let text=j.content?b64d(j.content):'';
+  if(!text&&j.size>0){const rr=await gh('GET',null,true);text=await rr.text()}
+  return{text,sha:j.sha};
+}
+async function ghSync(why){
+  if(!GH.repo||!GH.token){sS('','Enter your data repository and token to turn on sync.');return}
+  if(ghBusy){ghAgain=true;return}
+  ghBusy=true;$('ghSync').disabled=true;sS('','Syncing\u2026');
+  try{
+    for(let tries=0;tries<4;tries++){
+      const {text,sha}=await ghRead();
+      const m=text?mergeCSV(text):{added:0,upd:0};
+      if(m.added||m.upd){storeLocal();renderLog();renderSummary()}
+      const out=csvText();
+      if(out===text.trim()){sS('ok',`In sync${m.added?`, pulled ${m.added} reading${m.added===1?'':'s'}`:''} \u00b7 ${log.length} readings \u00b7 ${hm(Date.now())}`);return}
+      const r=await gh('PUT',{message:`Wave Plus log: ${log.length} readings (${why||'sync'})`,content:b64e(out),...(sha?{sha}:{})});
+      if(r.ok){sS('ok',`Synced${m.added?`, pulled ${m.added} reading${m.added===1?'':'s'}`:''} \u00b7 ${log.length} readings \u00b7 ${hm(Date.now())}`);return}
+      if(r.status===409||r.status===422)continue; /* another device saved first: re-read and merge again */
+      if(r.status===401)throw new Error('GitHub rejected the token. It may have expired or been mistyped.');
+      if(r.status===403||r.status===404)throw new Error('The token can\u2019t write to this repository. Check it has Contents: Read and write for it.');
+      throw new Error('GitHub answered '+r.status);
+    }
+    throw new Error('Another device kept saving at the same moment. Try Sync now again.');
+  }catch(e){sS('bad','Sync failed: '+e.message)}
+  finally{ghBusy=false;$('ghSync').disabled=false;if(ghAgain){ghAgain=false;setTimeout(()=>ghSync('follow-up'),1000)}}
+}
+function scheduleSync(){
+  scheduleFile();
+  if(!GH.auto||!GH.repo||!GH.token)return;
+  clearTimeout(ghT);ghT=setTimeout(()=>ghSync('new readings'),20000); /* waits for outdoor data to arrive first */
+}
+function ghFields(){$('ghRepo').value=GH.repo||'';$('ghToken').value=GH.token||'';$('ghAuto').checked=GH.auto!==false}
+$('ghRepo').addEventListener('change',()=>{GH.repo=$('ghRepo').value.trim();ghSave()});
+$('ghToken').addEventListener('change',()=>{GH.token=$('ghToken').value.trim();ghSave();if(GH.repo&&GH.token)ghSync('first sync')});
+$('ghAuto').addEventListener('change',()=>{GH.auto=$('ghAuto').checked;ghSave()});
+$('ghSync').addEventListener('click',()=>{GH.repo=$('ghRepo').value.trim();GH.token=$('ghToken').value.trim();ghSave();ghSync('manual')});
+$('ghForget').addEventListener('click',()=>{GH.token='';$('ghToken').value='';ghSave();sS('','Token removed from this device.')});
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&GH.auto&&GH.repo&&GH.token)ghSync('page opened')});
+
+/* ---- Optional copy to a local file (desktop Chrome/Edge), e.g. in a OneDrive folder ---- */
+var fileH=null,fileT=null;
+const DESK='showSaveFilePicker' in window;
+const fS=(c,t)=>{$('fileS').className=c;$('fileS').textContent=t};
 function idb(){return new Promise((ok,no)=>{const r=indexedDB.open('waveplus',1);r.onupgradeneeded=()=>r.result.createObjectStore('kv');r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)})}
 async function kv(k,v){const db=await idb();return new Promise((ok,no)=>{const tx=db.transaction('kv',v===undefined?'readonly':'readwrite'),st=tx.objectStore('kv'),q=v===undefined?st.get(k):st.put(v,k);q.onsuccess=()=>ok(q.result);q.onerror=()=>no(q.error)})}
-function scheduleSync(){if(!DESK||!syncH)return;syncDirty=true;clearTimeout(syncT);syncT=setTimeout(writeSync,2500)}
-async function canWrite(ask){if(!syncH)return false;const o={mode:'readwrite'};if(await syncH.queryPermission(o)==='granted')return true;return ask?await syncH.requestPermission(o)==='granted':false}
-async function writeSync(){
-  if(!syncH)return;
+function scheduleFile(){if(!DESK||!fileH)return;clearTimeout(fileT);fileT=setTimeout(writeFile,2500)}
+async function canWrite(ask){if(!fileH)return false;const o={mode:'readwrite'};if(await fileH.queryPermission(o)==='granted')return true;return ask?await fileH.requestPermission(o)==='granted':false}
+async function writeFile(){
+  if(!fileH)return;
   try{
-    if(!await canWrite(false)){$('syncRe').hidden=false;sS('warn','Sync paused. Click Reconnect sync file to resume writing to '+syncH.name+'.');return}
-    const w=await syncH.createWritable();await w.write(csvText());await w.close();
-    syncDirty=false;$('syncRe').hidden=true;sS('ok','Synced to '+syncH.name+' at '+hm(Date.now())+'.');
-  }catch(e){sS('bad','Couldn\u2019t write '+syncH.name+': '+e.message)}
+    if(!await canWrite(false)){$('syncRe').hidden=false;fS('warn','Paused. Click Reconnect file to resume writing '+fileH.name+'.');return}
+    const w=await fileH.createWritable();await w.write(csvText());await w.close();
+    $('syncRe').hidden=true;fS('ok','Saved '+fileH.name+' at '+hm(Date.now())+'.');
+  }catch(e){fS('bad','Couldn\u2019t write '+fileH.name+': '+e.message)}
 }
-async function setHandle(h){syncH=h;try{await kv('syncFile',h)}catch(e){}$('syncNew').textContent='Change sync file'}
 $('syncNew').addEventListener('click',async()=>{
-  try{const h=await showSaveFilePicker({suggestedName:'wave-plus-log.csv',types:[{description:'CSV',accept:{'text/csv':['.csv']}}]});await setHandle(h);await writeSync()}
-  catch(e){if(e.name!=='AbortError')sS('bad',e.message)}
+  try{const h=await showSaveFilePicker({suggestedName:'wave-plus-log.csv',types:[{description:'CSV',accept:{'text/csv':['.csv']}}]});fileH=h;try{await kv('syncFile',h)}catch(e){}$('syncNew').textContent='Change file';await writeFile()}
+  catch(e){if(e.name!=='AbortError')fS('bad',e.message)}
 });
-$('syncOld').addEventListener('click',async()=>{
-  try{const [h]=await showOpenFilePicker({types:[{description:'CSV',accept:{'text/csv':['.csv']}}]});
-    if(await h.requestPermission({mode:'readwrite'})!=='granted'){sS('bad','Write access wasn\u2019t allowed.');return}
-    const n=importCSV(await (await h.getFile()).text());await setHandle(h);await writeSync();
-    sS('ok',`Linked ${h.name}. Merged ${n} reading${n===1?'':'s'} from it and wrote the combined log back.`)}
-  catch(e){if(e.name!=='AbortError')sS('bad',e.message)}
-});
-$('syncRe').addEventListener('click',async()=>{try{if(await canWrite(true))await writeSync()}catch(e){sS('bad',e.message)}});
-$('addPhone').addEventListener('click',()=>$('phoneFile').click());
-$('phoneFile').addEventListener('change',async e=>{
-  let n=0,files=[...e.target.files];for(const f of files)n+=importCSV(await f.text());e.target.value='';
-  if(!files.length)return;
-  sS('ok',`Added ${n} new reading${n===1?'':'s'} from ${files.length} phone file${files.length===1?'':'s'}`+(syncH?'. Updating the sync file\u2026':'. Create or link a sync file to save the combined log to OneDrive.'));
-  if(n){const todo=log.filter(x=>!complete(x));if(todo.length)$('fill').click()}
-});
-$('sharePhone').addEventListener('click',async()=>{
-  const name='wave-plus-phone-'+csvTime(Date.now()).slice(0,16).replace(':','')+'.csv',f=new File([csvText()],name,{type:'text/csv'});
-  try{
-    if(navigator.canShare&&navigator.canShare({files:[f]})){await navigator.share({files:[f],title:'Wave Plus readings'});sS('ok','Shared '+name+'. On the desktop, click Add phone CSV data and pick it from your OneDrive folder.');return}
-  }catch(e){if(e.name==='AbortError')return}
-  $('dl').click();sS('ok','Downloaded the CSV. Upload it to OneDrive, then use Add phone CSV data on the desktop.');
-});
-if(DESK){$('syncDesk').hidden=false;(async()=>{try{const h=await kv('syncFile');if(h){syncH=h;$('syncNew').textContent='Change sync file';if(await canWrite(false))sS('ok','Syncing to '+h.name+'.');else{$('syncRe').hidden=false;sS('warn','Click Reconnect sync file to resume syncing to '+h.name+'.')}}else sS('','No sync file yet.')}catch(e){}})()}
-else $('syncPhone').hidden=false;
+$('syncRe').addEventListener('click',async()=>{try{if(await canWrite(true))await writeFile()}catch(e){fS('bad',e.message)}});
+if(DESK){$('syncDesk').hidden=false;(async()=>{try{const h=await kv('syncFile');if(h){fileH=h;$('syncNew').textContent='Change file';if(await canWrite(false))fS('ok','Saving a copy to '+h.name+'.');else{$('syncRe').hidden=false;fS('warn','Click Reconnect file to resume saving '+h.name+'.')}}}catch(e){}})()}
+
+ghFields();
+if(GH.auto&&GH.repo&&GH.token)setTimeout(()=>ghSync('page opened'),800);else if(!GH.repo||!GH.token)sS('','Enter your data repository and token to turn on sync.');
 
 loadSettings();
 const latest=log.slice().sort((a,b)=>b.t-a.t)[0];
