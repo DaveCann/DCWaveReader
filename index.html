@@ -502,6 +502,7 @@ function onInput(){
 $('hex').addEventListener('input',onInput);
 $('clear').addEventListener('click',()=>{$('hex').value='';$('msg').textContent='';$('hex').focus()});
 function addHex(hex,t,src){
+  t=Math.round(t/1000)*1000; /* whole seconds, matching the CSV */
   const e={t,hex};log.push(e);if(log.length>3000)log=log.slice(-3000);store();renderLog();
   showEntry(e,src);attach(e);return e;
 }
@@ -536,7 +537,7 @@ function mergeCSV(text){
   let cols=COLS;
   if(all.length&&/^time/i.test(all[0]))cols=all.shift().split(',').map(x=>x.trim().toLowerCase());
   const ix=n=>cols.indexOf(n);
-  const have=new Map(log.map(e=>[e.t,e]));let added=0,bad=0,upd=0;
+  const K=t=>Math.round(t/1000),have=new Map(log.map(e=>[K(e.t),e]));let added=0,bad=0,upd=0;
   for(const l of all){
     const v=l.split(',').map(x=>x.trim()),g=n=>{const i=ix(n);return i<0?'':(v[i]??'')};
     const t=Date.parse(g('time')),temp=g('temp_c'),pres=g('pressure_hpa');
@@ -545,10 +546,10 @@ function mergeCSV(text){
     let out=null;
     if(sp!=null||slp!=null){out={sp,slp,ot:Date.parse(g('outdoor_obs_time'))||t,ws:nv(g('wind_speed_kmh')),wd:nv(g('wind_dir_deg')),wg:nv(g('wind_gust_kmh')),ze:nv(g('station_elev_m'))};
       if(ix('outdoor_temp_c')>=0)out.at=nv(g('outdoor_temp_c'))}
-    const ex=have.get(t);
+    const ex=have.get(K(t));
     if(ex){if(out&&!complete(ex)){ex.out=out;upd++}continue}
     const e={t,hex:encode({sta:g('radon_24h_bq_m3'),lta:g('radon_long_bq_m3'),co2:g('co2_ppm'),voc:g('voc_ppb'),temp,hum:g('humidity_pct'),pres})};
-    if(out)e.out=out;log.push(e);have.set(t,e);added++;
+    if(out)e.out=out;log.push(e);have.set(K(t),e);added++;
   }
   return{added,upd,bad};
 }
@@ -790,8 +791,20 @@ $('syncNew').addEventListener('click',async()=>{
 $('syncRe').addEventListener('click',async()=>{try{if(await canWrite(true))await writeFile()}catch(e){fS('bad',e.message)}});
 if(DESK){$('syncDesk').hidden=false;(async()=>{try{const h=await kv('syncFile');if(h){fileH=h;$('syncNew').textContent='Change file';if(await canWrite(false))fS('ok','Saving a copy to '+h.name+'.');else{$('syncRe').hidden=false;fS('warn','Click Reconnect file to resume saving '+h.name+'.')}}}catch(e){}})()}
 
+/* Merge duplicate readings that differ only by milliseconds (from earlier versions); keep the copy with weather data */
+function dedupeLog(){
+  const m=new Map();let n=0;
+  for(const e of log.slice().sort((a,b)=>a.t-b.t)){
+    const k=Math.round(e.t/1000),ex=m.get(k);
+    if(!ex){m.set(k,e);continue}
+    n++;if(!complete(ex)&&(complete(e)||(e.out&&!ex.out)))ex.out=e.out;
+  }
+  if(n){log=[...m.values()];storeLocal()}
+  return n;
+}
+const dupes=dedupeLog();
 ghFields();
-if(GH.auto&&GH.repo&&GH.token)setTimeout(()=>ghSync('page opened'),800);else if(!GH.repo||!GH.token)sS('','Enter your data repository and token to turn on sync.');
+if(GH.auto&&GH.repo&&GH.token)setTimeout(()=>ghSync(dupes?'removed duplicates':'page opened'),800);else if(!GH.repo||!GH.token)sS('','Enter your data repository and token to turn on sync.');
 
 loadSettings();
 const latest=log.slice().sort((a,b)=>b.t-a.t)[0];
