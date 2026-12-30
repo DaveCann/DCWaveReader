@@ -24,6 +24,7 @@ button:focus-visible,textarea:focus-visible{outline:3px solid var(--red);outline
 </head>
 <body>
 <main>
+<div id="upd" hidden style="background:var(--red);color:#fff;border-radius:10px;padding:10px 16px;margin-bottom:12px;display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between"><span>A newer version of this page is available.</span><button id="updBtn" style="background:#fff;color:#0b0d0f;border-color:#fff">Reload now</button></div>
 
 <style>
 header{display:flex;flex-wrap:wrap;align-items:end;justify-content:space-between;gap:8px 16px;margin-bottom:16px}
@@ -150,6 +151,7 @@ summary{font-weight:600;cursor:pointer;min-height:32px}
       </div>
       <label class="auto"><input type="checkbox" id="auto"> Read automatically every 15 minutes</label>
       <p id="autoS">Keep this page open with the screen on. Android pauses pages in the background.</p>
+      <details style="margin-top:8px;background:var(--bg)"><summary>Auto-read history</summary><ol id="ah" reversed style="margin:8px 0 0;padding-left:1.4em;font-size:14px;max-height:280px;overflow:auto"></ol></details>
     </div>
   </div>
   <div>
@@ -257,7 +259,7 @@ footer{margin-top:20px;color:var(--mute);font-size:14px}
   </details>
 </section>
 
-<footer>Radon is compared with the Health Canada guideline of 200 Bq/m³. CO₂, VOC and humidity bands are rough comfort guides. A Wave Plus is a screening monitor, not a C-NRPP long-term test device. Outdoor pressure, temperature and wind are the nearest Environment Canada observation from Sydney airport (CYQY), within 75 minutes of each reading. Recent readings use the real-time feed (last 30 days); older ones, or any the real-time feed misses, use Historical Climate Data for Sydney A (climate ID 8205701, then 8205703 and Sydney CS 8205702), which may lag by a day or more and has no gusts or sea-level pressure. Predicted offset uses the hypsometric equation between the airport barometer height (62 m unless the station reports its own) and your basement elevation, with the outdoor temperature for the air column. Expected indoor minus outdoor is that offset less the estimated stack depressurization; the residual is what is left, mostly sensor bias plus the distance between your house and the airport. Stack effect is estimated as P·g·h/R·(1/T<sub>out</sub> − 1/T<sub>in</sub>) using the upstairs temperature range; wind effects are logged but not modelled.</footer>
+<footer>Radon is compared with the Health Canada guideline of 200 Bq/m³. CO₂, VOC and humidity bands are rough comfort guides. A Wave Plus is a screening monitor, not a C-NRPP long-term test device. Outdoor pressure, temperature and wind are the nearest Environment Canada observation from Sydney airport (CYQY), within 75 minutes of each reading. Recent readings use the real-time feed (last 30 days); older ones, or any the real-time feed misses, use Historical Climate Data for Sydney A (climate ID 8205701, then 8205703 and Sydney CS 8205702), which may lag by a day or more and has no gusts or sea-level pressure. Predicted offset uses the hypsometric equation between the airport barometer height (62 m unless the station reports its own) and your basement elevation, with the outdoor temperature for the air column. Expected indoor minus outdoor is that offset less the estimated stack depressurization; the residual is what is left, mostly sensor bias plus the distance between your house and the airport. Stack effect is estimated as P·g·h/R·(1/T<sub>out</sub> − 1/T<sub>in</sub>) using the upstairs temperature range; wind effects are logged but not modelled. Page version <span id="ver"></span>.</footer>
 </main>
 
 <script>
@@ -600,22 +602,50 @@ $('btAll').addEventListener('click',()=>readLive(true));
 function autoStatus(){
   $('autoS').textContent=$('auto').checked?'On. Next read at '+hm(nextAt)+'. Keep this page open; on a phone keep the screen on.':'Keep this page open. On a phone keep the screen on, because Android pauses pages in the background.';
 }
+const VERSION='2026-12-30d',AHKEY='waveplus-autolog-v1';
+let AH=[],fails=0,slot=0,lastTick=0;try{AH=JSON.parse(localStorage.getItem(AHKEY)||'[]')}catch(e){}
+function renderAH(){$('ah').innerHTML=AH.length?AH.slice().reverse().map(h=>`<li class="${h.ok===false?'bad':''}">${esc(tstr(h.t))}: ${esc(h.msg)}</li>`).join(''):'<li>No auto-read activity yet.</li>'}
+function hist(ok,msg){AH.push({t:Date.now(),ok,msg});if(AH.length>200)AH=AH.slice(-200);try{localStorage.setItem(AHKEY,JSON.stringify(AH))}catch(e){}renderAH()}
+async function ghStatus(state,msg){ /* writes status-desktop.json / status-phone.json to the data repo when something goes wrong or recovers */
+  if(!GH.repo||!GH.token)return;
+  try{
+    const device=('showSaveFilePicker' in window)?'desktop':'phone',path='status-'+device+'.json';
+    let sha=null;const r=await gh('GET',null,false,path);if(r.ok)sha=(await r.json()).sha;
+    const body={device,state,message:msg,time:new Date().toISOString(),local_time:new Date().toLocaleString(),version:VERSION,browser:navigator.userAgent,recent:AH.slice(-40).map(h=>({time:new Date(h.t).toLocaleString(),ok:h.ok,msg:h.msg}))};
+    await gh('PUT',{message:`Status ${device}: ${state}`,content:b64e(JSON.stringify(body,null,1)),...(sha?{sha}:{})},false,path);
+  }catch(e){}
+}
 async function tick(){
-  if(!$('auto').checked||Date.now()<nextAt)return;
-  nextAt=Date.now()+EVERY;autoStatus();
-  try{await readOnce('Auto reading')}catch(e){say('bad',errText(e)+' Will try again at the next check.')}
+  const now=Date.now();
+  if(lastTick&&now-lastTick>5*60e3&&$('auto').checked){const m=`Page was paused for ${Math.round((now-lastTick)/60e3)} min (PC asleep, or Chrome froze or discarded the tab)`;hist(false,m);ghStatus('paused',m)}
+  lastTick=now;
+  if(!$('auto').checked||now<nextAt)return;
+  if(!fails)slot=now;
+  nextAt=now+EVERY;autoStatus();
+  try{
+    await readOnce('Auto reading');
+    if(fails){hist(true,`Reading saved, recovered after ${fails} failed attempt${fails>1?'s':''}`);ghStatus('ok','Recovered')}else hist(true,'Reading saved');
+    fails=0;
+  }catch(e){
+    fails++;const m=errText(e);
+    if(fails<=3){nextAt=Date.now()+60e3;hist(false,`${m} (retry ${fails} of 3 in 1 min)`);say('bad',m+' Retrying in 1 minute.')}
+    else{nextAt=slot+EVERY*Math.ceil((Date.now()-slot+1)/EVERY);hist(false,`${m} (next try ${hm(nextAt)})`);say('bad',m+' Will try again at '+hm(nextAt)+'.')}
+    autoStatus();if(fails===1||fails===4)ghStatus('error',m);
+  }
 }
 async function awake(){try{if(navigator.wakeLock&&document.visibilityState==='visible')wl=await navigator.wakeLock.request('screen')}catch(e){}}
-function startAuto(){
+function startAuto(why){
   try{localStorage.setItem(AKEY,'1')}catch(e){}
+  hist(null,why||'Auto-read turned on');fails=0;lastTick=0;
   nextAt=0;clearInterval(timer);timer=setInterval(tick,20000);awake();tick();
 }
-function stopAuto(){
+function stopAuto(why){
   try{localStorage.removeItem(AKEY)}catch(e){}
+  if(why)hist(why==='Auto-read turned off'?null:false,why);
   clearInterval(timer);timer=null;try{wl&&wl.release()}catch(e){}wl=null;autoStatus();
 }
 $('auto').addEventListener('change',async e=>{
-  if(!e.target.checked){stopAuto();return}
+  if(!e.target.checked){stopAuto('Auto-read turned off');return}
   try{if(!dev)dev=await known();if(!dev){say('','Choose the monitor in the list (wave at it first)…');await choose(false)}startAuto()}
   catch(x){e.target.checked=false;autoStatus();say('bad',errText(x))}
 });
@@ -624,7 +654,8 @@ document.addEventListener('visibilitychange',()=>{if(document.visibilityState===
   let on=false;try{on=localStorage.getItem(AKEY)==='1'}catch(e){}
   if(!on||!isTop||!navigator.bluetooth)return;
   try{dev=await known()}catch(e){}
-  if(dev){$('auto').checked=true;startAuto()}else{stopAuto();say('','Auto-read was on. Tap it again to restart.')}
+  if(dev){$('auto').checked=true;startAuto('Page loaded; reconnected to the monitor and resumed auto-read')}
+  else{const m='Page loaded but couldn\u2019t resume auto-read: Chrome didn\u2019t remember the monitor. Tick auto-read again.';stopAuto(m);say('bad',m);ghStatus('stopped',m)}
 })();
 
 /* ---- Radon focus: chart, events, drivers ---- */
@@ -717,9 +748,9 @@ const GH_PATH='wave-plus-log.csv';
 const sS=(c,t)=>{$('syncS').className=c;$('syncS').textContent=t};
 const b64e=s=>{const b=new TextEncoder().encode(s);let o='';for(let i=0;i<b.length;i+=32768)o+=String.fromCharCode.apply(null,b.subarray(i,i+32768));return btoa(o)};
 const b64d=s=>new TextDecoder().decode(Uint8Array.from(atob(s.replace(/\s/g,'')),c=>c.charCodeAt(0)));
-function ghURL(){const r=GH.repo.trim().replace(/^https?:\/\/github\.com\//,'').replace(/\.git$/,'').replace(/\/$/,'');if(!/^[\w.-]+\/[\w.-]+$/.test(r))throw new Error('Enter the repository as owner/name.');return 'https://api.github.com/repos/'+r+'/contents/'+GH_PATH}
-async function gh(method,body,raw){
-  const r=await fetch(ghURL()+(method==='GET'?'?t='+Date.now():''),{method,cache:'no-store',headers:{Authorization:'Bearer '+GH.token.trim(),Accept:raw?'application/vnd.github.raw+json':'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28'},body:body?JSON.stringify(body):undefined});
+function ghURL(path){const r=GH.repo.trim().replace(/^https?:\/\/github\.com\//,'').replace(/\.git$/,'').replace(/\/$/,'');if(!/^[\w.-]+\/[\w.-]+$/.test(r))throw new Error('Enter the repository as owner/name.');return 'https://api.github.com/repos/'+r+'/contents/'+(path||GH_PATH)}
+async function gh(method,body,raw,path){
+  const r=await fetch(ghURL(path)+(method==='GET'?'?t='+Date.now():''),{method,cache:'no-store',headers:{Authorization:'Bearer '+GH.token.trim(),Accept:raw?'application/vnd.github.raw+json':'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28'},body:body?JSON.stringify(body):undefined});
   return r;
 }
 async function ghRead(){
@@ -803,6 +834,16 @@ function dedupeLog(){
   return n;
 }
 const dupes=dedupeLog();
+$('ver').textContent=VERSION;renderAH();
+async function checkVersion(){
+  try{const t=await (await fetch(location.pathname+'?vc='+Date.now(),{cache:'no-store'})).text(),m=t.match(/const VERSION='([^']+)'/);
+    if(m&&m[1]!==VERSION){
+      if($('auto').checked&&dev&&navigator.bluetooth&&navigator.bluetooth.getDevices){hist(null,'Reloading to apply page update '+m[1]);setTimeout(()=>location.replace(location.pathname+'?v='+m[1]),1500)}
+      else $('upd').hidden=false;
+    }}catch(e){}
+}
+$('updBtn').addEventListener('click',()=>location.replace(location.pathname+'?v='+Date.now()));
+setTimeout(checkVersion,5000);setInterval(checkVersion,30*60e3);
 ghFields();
 if(GH.auto&&GH.repo&&GH.token)setTimeout(()=>ghSync(dupes?'removed duplicates':'page opened'),800);else if(!GH.repo||!GH.token)sS('','Enter your data repository and token to turn on sync.');
 
