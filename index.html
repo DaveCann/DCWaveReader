@@ -740,7 +740,7 @@ async function ghSync(why){
     for(let tries=0;tries<4;tries++){
       const {text,sha}=await ghRead();
       const m=text?mergeCSV(text):{added:0,upd:0};
-      if(m.added||m.upd){storeLocal();renderLog();renderSummary()}
+      if(m.added||m.upd){storeLocal();scheduleFile();renderLog();renderSummary()}
       const out=csvText();
       if(out===text.trim()){sS('ok',`In sync${m.added?`, pulled ${m.added} reading${m.added===1?'':'s'}`:''} \u00b7 ${log.length} readings \u00b7 ${hm(Date.now())}`);return}
       const r=await gh('PUT',{message:`Wave Plus log: ${log.length} readings (${why||'sync'})`,content:b64e(out),...(sha?{sha}:{})});
