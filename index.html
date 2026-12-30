@@ -581,17 +581,31 @@ async function known(){
   const ds=await navigator.bluetooth.getDevices();
   return ds.find(d=>d.id===id)||null;
 }
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 async function readOnce(src){
-  say('','Connecting…');
-  const srv=await dev.gatt.connect();
-  try{
-    let svc;try{svc=await srv.getPrimaryService(SVC)}catch(e){if(e.name==='NotFoundError'){const x=new Error('WRONG_DEVICE');x.name='WrongDevice';throw x}throw e}
-    const ch=await svc.getCharacteristic(CHR);
-    const dv=await ch.readValue();
-    const b=new Uint8Array(dv.buffer.slice(dv.byteOffset,dv.byteOffset+20));
-    decode(b);addHex(hexOf(b),Date.now(),src);
-    say('ok',src+' saved to the log.');
-  }finally{try{dev.gatt.disconnect()}catch(e){}}
+  /* Windows sometimes connects and drops at once; reconnect up to 4 times before giving up */
+  let last=null;
+  for(let i=0;i<4;i++){
+    say('',i?`Connecting… (attempt ${i+1} of 4)`:'Connecting…');
+    try{
+      const srv=await dev.gatt.connect();
+      await sleep(400);
+      if(!dev.gatt.connected)throw new Error('Connection dropped right after connecting');
+      let svc;try{svc=await srv.getPrimaryService(SVC)}catch(e){if(e.name==='NotFoundError'){const x=new Error('WRONG_DEVICE');x.name='WrongDevice';throw x}throw e}
+      const ch=await svc.getCharacteristic(CHR);
+      const dv=await ch.readValue();
+      const b=new Uint8Array(dv.buffer.slice(dv.byteOffset,dv.byteOffset+20));
+      decode(b);addHex(hexOf(b),Date.now(),src);
+      say('ok',src+' saved to the log'+(i?` (connected on attempt ${i+1})`:'')+'.');
+      try{dev.gatt.disconnect()}catch(e){}
+      return;
+    }catch(e){
+      last=e;try{dev.gatt.disconnect()}catch(x){}
+      if(e.name==='WrongDevice'||e.name==='SecurityError')throw e;
+      await sleep(1500+i*1000);
+    }
+  }
+  throw last;
 }
 const errText=e=>{
   if(e.name==='WrongDevice')return 'That device isn\u2019t the Wave Plus. Pick again: look for the one ending in 82:98.';
@@ -609,7 +623,7 @@ $('btAll').addEventListener('click',()=>readLive(true));
 function autoStatus(){
   $('autoS').textContent=$('auto').checked?'On. Next read at '+hm(nextAt)+'. Keep this page open; on a phone keep the screen on.':'Keep this page open. On a phone keep the screen on, because Android pauses pages in the background.';
 }
-const VERSION='2026-12-30e',AHKEY='waveplus-autolog-v1';
+const VERSION='2026-12-30f',AHKEY='waveplus-autolog-v1';
 let AH=[],fails=0,slot=0,lastTick=0;try{AH=JSON.parse(localStorage.getItem(AHKEY)||'[]')}catch(e){}
 function renderAH(){$('ah').innerHTML=AH.length?AH.slice().reverse().map(h=>`<li class="${h.ok===false?'bad':''}">${esc(tstr(h.t))}: ${esc(h.msg)}</li>`).join(''):'<li>No auto-read activity yet.</li>'}
 function hist(ok,msg){AH.push({t:Date.now(),ok,msg});if(AH.length>200)AH=AH.slice(-200);try{localStorage.setItem(AHKEY,JSON.stringify(AH))}catch(e){}renderAH()}
