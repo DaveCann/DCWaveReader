@@ -585,24 +585,31 @@ async function readOnce(src){
   say('','Connecting…');
   const srv=await dev.gatt.connect();
   try{
-    const ch=await (await srv.getPrimaryService(SVC)).getCharacteristic(CHR);
+    let svc;try{svc=await srv.getPrimaryService(SVC)}catch(e){if(e.name==='NotFoundError'){const x=new Error('WRONG_DEVICE');x.name='WrongDevice';throw x}throw e}
+    const ch=await svc.getCharacteristic(CHR);
     const dv=await ch.readValue();
     const b=new Uint8Array(dv.buffer.slice(dv.byteOffset,dv.byteOffset+20));
     decode(b);addHex(hexOf(b),Date.now(),src);
     say('ok',src+' saved to the log.');
   }finally{try{dev.gatt.disconnect()}catch(e){}}
 }
-const errText=e=>e.name==='NotFoundError'&&/cancel/i.test(e.message)?'No monitor picked. Try Show all devices.':'Couldn\u2019t read: '+e.message;
+const errText=e=>{
+  if(e.name==='WrongDevice')return 'That device isn\u2019t the Wave Plus. Pick again: look for the one ending in 82:98.';
+  if(e.name==='NotFoundError'&&/cancel/i.test(e.message))return 'No monitor picked.';
+  if(e.name==='NotFoundError'&&/adapter/i.test(e.message))return 'This computer\u2019s Bluetooth is off or unavailable. Turn Bluetooth on in Windows settings.';
+  if(/range|connection attempt failed|unreachable|timed? ?out|GATT Server is disconnected|Connection failed/i.test(e.message))return 'Couldn\u2019t reach the monitor ('+e.message+'). Check nothing else is connected to it (close nRF Connect on the phone), wave at it to wake it, or turn Bluetooth off and on.';
+  return 'Couldn\u2019t read: '+e.message;
+};
 async function readLive(all){
   try{if(!dev||all){say('','Choose the monitor in the list (wave at it first)…');await choose(all)}await readOnce('Live reading')}
-  catch(e){say('bad',errText(e))}
+  catch(e){if(e.name==='WrongDevice'){dev=null;try{localStorage.removeItem(DKEY)}catch(x){}}say('bad',errText(e))}
 }
 $('bt').addEventListener('click',()=>readLive(false));
 $('btAll').addEventListener('click',()=>readLive(true));
 function autoStatus(){
   $('autoS').textContent=$('auto').checked?'On. Next read at '+hm(nextAt)+'. Keep this page open; on a phone keep the screen on.':'Keep this page open. On a phone keep the screen on, because Android pauses pages in the background.';
 }
-const VERSION='2026-12-30d',AHKEY='waveplus-autolog-v1';
+const VERSION='2026-12-30e',AHKEY='waveplus-autolog-v1';
 let AH=[],fails=0,slot=0,lastTick=0;try{AH=JSON.parse(localStorage.getItem(AHKEY)||'[]')}catch(e){}
 function renderAH(){$('ah').innerHTML=AH.length?AH.slice().reverse().map(h=>`<li class="${h.ok===false?'bad':''}">${esc(tstr(h.t))}: ${esc(h.msg)}</li>`).join(''):'<li>No auto-read activity yet.</li>'}
 function hist(ok,msg){AH.push({t:Date.now(),ok,msg});if(AH.length>200)AH=AH.slice(-200);try{localStorage.setItem(AHKEY,JSON.stringify(AH))}catch(e){}renderAH()}
